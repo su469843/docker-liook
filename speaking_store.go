@@ -81,7 +81,7 @@ func (s *Store) SaveSpeakingScore(sc *SpeakingScore) error {
 		return sql.ErrNoRows
 	}
 	detail, _ := json.Marshal(speakDetail{Message: sc.Message, Words: sc.Words, Extras: sc.Extras, WPM: sc.WPM})
-	res, err := s.db.Exec(`INSERT INTO speaking_scores(
+	_, err := s.db.Exec(`INSERT INTO speaking_scores(
 		practice_id, student_id, question_id, file_key, target, transcript, overall, accuracy,
 		completeness, clarity, fluency, recognized, detail, model, duration, created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -96,9 +96,9 @@ func (s *Store) SaveSpeakingScore(sc *SpeakingScore) error {
 	if err != nil {
 		return err
 	}
-	if id, e := res.LastInsertId(); e == nil && id > 0 {
-		sc.ID = id
-	}
+	// 冲突走 UPDATE 时 last_insert_rowid 不可靠：回查真实行 id 再回填
+	_ = s.db.QueryRow(`SELECT id FROM speaking_scores WHERE practice_id=? AND student_id=? AND question_id=? AND file_key=?`,
+		sc.PracticeID, sc.StudentID, sc.QuestionID, sc.FileKey).Scan(&sc.ID)
 	return nil
 }
 
