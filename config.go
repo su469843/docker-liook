@@ -42,7 +42,7 @@ type Config struct {
 	TTSVoice string  // 朗读音色（Edge 音色名，如 en-US-AriaNeural）
 	TTSSpeed float64 // 朗读语速 0.5-2.0，默认 0.9（跟读稍慢更清楚）
 
-	AIURL         string // OpenAI 兼容 chat completions 端点；配置后启用试卷 OCR 解析
+	AIURL         string // OpenAI 兼容 chat completions 端点；配置后启用试卷 OCR 解析（后台「AI 试卷识别」设置逐字段优先于这些环境变量）
 	AIKey         string // AI 端点的 Bearer key
 	AIModel       string // 模型名（默认 gpt-4o-mini）
 	AIVisionModel string // 试卷 OCR 用的视觉模型名（AI_VISION_MODEL，留空用 AIModel）

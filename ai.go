@@ -1,10 +1,11 @@
 package main
 
-// AI 基础代理：OpenAI 兼容 chat completions 端点的服务器转发（AI_URL/AI_KEY 运行时
-// 环境变量，key 不进前端，与 TTS 同模式）。公开版目前用于试卷 OCR 解析（paper.go）：
-// 文本走 aiChat，照片走 aiVision（视觉模型名 AI_VISION_MODEL，留空用 AI_MODEL）。
-// 每用户每日限额防刷；AI_URL 默认拒绝本地/内网地址（自托管 Ollama/vLLM 等设
-// AI_ALLOW_LOCAL=1 放行）。
+// AI 基础代理：OpenAI 兼容 chat completions 端点的服务器转发。端点/模型/Key 管理员可在
+// 后台「AI 试卷识别」里填写（Key 用启动密钥加密入库，见 aisecret.go），也可用
+// AI_URL/AI_KEY 环境变量，后台设置逐字段优先。key 只在服务端出现，不进前端。
+// 公开版目前用于试卷 OCR 解析（paper.go）：文本走 aiChat，照片走 aiVision
+//（视觉模型名留空用普通模型）。每用户每日限额防刷；端点默认拒绝本地/内网地址
+//（自托管 Ollama/vLLM 等后台勾选或 AI_ALLOW_LOCAL=1 放行）。
 
 import (
 	"bytes"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,14 +24,14 @@ import (
 
 // ---------------- 端点校验（防 SSRF） ----------------
 
-// aiCheckURL 校验 AI_URL：仅 http/https；默认拒绝本地/环回/私有/保留地址
-func aiCheckURL(cfg *Config) error {
-	u, err := url.Parse(cfg.AIURL)
+// aiCheckURL 校验 AI 端点：仅 http/https；默认拒绝本地/环回/私有/保留地址
+func aiCheckURL(rawURL string, allowLocal bool) error {
+	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("AI_URL 仅支持 http/https 地址")
+		return fmt.Errorf("AI 地址仅支持 http/https")
 	}
-	if !cfg.AIAllowLocal && aiHostPrivate(u.Hostname()) {
-		return fmt.Errorf("AI_URL 指向本地/内网地址被拒绝；自托管端点请设置 AI_ALLOW_LOCAL=1")
+	if !allowLocal && aiHostPrivate(u.Hostname()) {
+		return fmt.Errorf("AI 地址指向本地/内网被拒绝；自托管端点请后台勾选放行或设置 AI_ALLOW_LOCAL=1")
 	}
 	return nil
 }
@@ -44,6 +46,73 @@ func aiHostPrivate(host string) bool {
 		return false // 域名交由运营者自行把关，只拦显式本地/内网 IP
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsLinkLocalMulticast()
+}
+
+// ---------------- 生效配置解析 ----------------
+
+// aiConf 当前生效的 AI 配置（后台设置逐字段优先，未填的回落环境变量）
+type aiConf struct {
+	URL        string
+	Key        string
+	Model      string
+	Vision     string
+	AllowLocal bool
+}
+
+// aiResolve 汇总后台设置与环境变量得到本次请求用的配置。
+// Key 到这里才解密进内存（AES-GCM 微秒级，随用随解，明文不常驻、不落盘）。
+func (a *API) aiResolve() (aiConf, error) {
+	cfg := a.cfg
+	var st *Settings
+	if a.db != nil {
+		st = a.db.GetSettings()
+	}
+	c := aiConf{AllowLocal: cfg != nil && cfg.AIAllowLocal}
+	if st != nil {
+		if st.AIURL != "" {
+			c.URL = st.AIURL
+		}
+		if st.AIModel != "" {
+			c.Model = st.AIModel
+		}
+		if st.AIVisionModel != "" {
+			c.Vision = st.AIVisionModel
+		}
+		if st.AIAllowLocal {
+			c.AllowLocal = true
+		}
+		if st.AIKeyEnc != "" {
+			if k, err := aiOpen(a.aiKey, st.AIKeyEnc); err == nil {
+				c.Key = k
+			} else {
+				log.Printf("后台 AI Key 解密失败: %v", err)
+			}
+		}
+	}
+	if cfg != nil {
+		if c.URL == "" {
+			c.URL = cfg.AIURL
+		}
+		if c.Key == "" {
+			c.Key = cfg.AIKey
+		}
+		if c.Model == "" {
+			c.Model = cfg.AIModel
+		}
+		if c.Vision == "" {
+			c.Vision = cfg.AIVisionModel
+		}
+	}
+	if c.URL == "" {
+		return c, fmt.Errorf("AI 未配置（管理员可在后台「AI 试卷识别」里填写，或设置 AI_URL 环境变量）")
+	}
+	return c, nil
+}
+
+// aiEnabled AI 是否已配置（后台设置或环境变量任一）
+func (a *API) aiEnabled() bool {
+	_, err := a.aiResolve()
+	return err == nil
 }
 
 // ---------------- 每用户每日限额 ----------------
@@ -80,32 +149,32 @@ func aiAllow(userID int64) bool {
 
 // aiChat 调 OpenAI 兼容 chat completions，返回回复文本
 func (a *API) aiChat(system, user string) (string, error) {
-	cfg := a.cfg
-	if cfg == nil || cfg.AIURL == "" {
-		return "", fmt.Errorf("AI 未配置（请设置 AI_URL 环境变量）")
+	c, err := a.aiResolve()
+	if err != nil {
+		return "", err
 	}
-	if err := aiCheckURL(cfg); err != nil {
+	if err := aiCheckURL(c.URL, c.AllowLocal); err != nil {
 		return "", err
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"model": cfg.AIModel,
+		"model": c.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": system},
 			{"role": "user", "content": user},
 		},
 		"temperature": 0.2,
 	})
-	return a.aiPost(payload, 90*time.Second, 2<<20)
+	return a.aiPost(c, payload, 90*time.Second, 2<<20)
 }
 
 // aiVision 调视觉模型识别图片（OpenAI 兼容 image_url 格式，base64 data URL）。
-// 模型名取 AI_VISION_MODEL，未配置回落 AIModel；key 同样不进前端。
+// 模型名取后台/环境的视觉模型，未配置回落普通模型；key 同样不进前端。
 func (a *API) aiVision(system, user string, images [][]byte, mimes []string) (string, error) {
-	cfg := a.cfg
-	if cfg == nil || cfg.AIURL == "" {
-		return "", fmt.Errorf("AI 未配置（请设置 AI_URL 环境变量）")
+	c, err := a.aiResolve()
+	if err != nil {
+		return "", err
 	}
-	if err := aiCheckURL(cfg); err != nil {
+	if err := aiCheckURL(c.URL, c.AllowLocal); err != nil {
 		return "", err
 	}
 	parts := []map[string]any{{"type": "text", "text": user}}
@@ -119,9 +188,9 @@ func (a *API) aiVision(system, user string, images [][]byte, mimes []string) (st
 			"image_url": map[string]string{"url": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img)},
 		})
 	}
-	model := cfg.AIModel
-	if cfg.AIVisionModel != "" {
-		model = cfg.AIVisionModel
+	model := c.Model
+	if c.Vision != "" {
+		model = c.Vision
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"model": model,
@@ -131,19 +200,18 @@ func (a *API) aiVision(system, user string, images [][]byte, mimes []string) (st
 		},
 		"temperature": 0.1,
 	})
-	return a.aiPost(payload, 120*time.Second, 4<<20)
+	return a.aiPost(c, payload, 120*time.Second, 4<<20)
 }
 
 // aiPost 发送请求并抽取回复文本（文本/视觉共用；视觉响应更大、超时更长）
-func (a *API) aiPost(payload []byte, timeout time.Duration, maxResp int64) (string, error) {
-	cfg := a.cfg
-	req, err := http.NewRequest(http.MethodPost, cfg.AIURL, bytes.NewReader(payload))
+func (a *API) aiPost(c aiConf, payload []byte, timeout time.Duration, maxResp int64) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, c.URL, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if cfg.AIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.AIKey)
+	if c.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)

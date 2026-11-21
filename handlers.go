@@ -37,6 +37,8 @@ type API struct {
 
 	// TTS 朗读音频缓存（/api/tts 代理用，惰性初始化）
 	ttsC *ttsCache
+
+	aiKey []byte // 后台 AI 设置的加密主密钥（data/.ai_master_key，退出时清零；见 aisecret.go）
 }
 
 // rate 惰性初始化限流器（测试构造 API 时可能没显式赋值）

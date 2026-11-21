@@ -195,7 +195,7 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"allow_register": st.RegisterMode != "closed",
 		"need_invite":    st.RegisterMode == "invite",
 		"tts":            a.cfg != nil && a.cfg.TTSURL != "",
-		"ai":             a.cfg != nil && a.cfg.AIURL != "",
+		"ai":             a.aiEnabled(),
 		"version":        version,
 		"commit":         commit,
 		"build_time":     buildTime,
@@ -265,6 +265,13 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request, u *Us
 	var req struct {
 		SiteName     *string `json:"site_name"`
 		RegisterMode *string `json:"register_mode"`
+		// AI 试卷识别（指针：未传保持原值；Key 只写不读——不传或为空则不变，ai_key_clear=true 清除）
+		AIURL         *string `json:"ai_url"`
+		AIModel       *string `json:"ai_model"`
+		AIVisionModel *string `json:"ai_vision_model"`
+		AIAllowLocal  *bool   `json:"ai_allow_local"`
+		AIKey         *string `json:"ai_key"`
+		AIKeyClear    *bool   `json:"ai_key_clear"`
 		storageReq
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -296,6 +303,39 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request, u *Us
 		writeErr(w, 400, "存储类型无效")
 		return
 	}
+	// AI 试卷识别：逐字段更新；Key 加密后入库（见 aisecret.go），保存时顺手校验端点，
+	// 别把明显错误的地址存进去（SSRF 规则与环境变量一致）
+	if req.AIURL != nil {
+		st.AIURL = strings.TrimSpace(*req.AIURL)
+	}
+	if req.AIModel != nil {
+		st.AIModel = strings.TrimSpace(*req.AIModel)
+	}
+	if req.AIVisionModel != nil {
+		st.AIVisionModel = strings.TrimSpace(*req.AIVisionModel)
+	}
+	if req.AIAllowLocal != nil {
+		st.AIAllowLocal = *req.AIAllowLocal
+	}
+	if req.AIKeyClear != nil && *req.AIKeyClear {
+		st.AIKeyEnc = ""
+	}
+	if req.AIKey != nil {
+		if k := strings.TrimSpace(*req.AIKey); k != "" && k != maskedSecret {
+			enc, err := aiSeal(a.aiKey, k)
+			if err != nil {
+				writeErr(w, 500, "AI Key 加密失败（加密主密钥不可用）")
+				return
+			}
+			st.AIKeyEnc = enc
+		}
+	}
+	if st.AIURL != "" {
+		if err := aiCheckURL(st.AIURL, st.AIAllowLocal || (a.cfg != nil && a.cfg.AIAllowLocal)); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	if err := a.db.SaveSettings(st); err != nil {
 		writeErr(w, 500, "保存失败")
 		return
@@ -304,6 +344,7 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request, u *Us
 	a.stMu.Lock()
 	a.stSig = ""
 	a.stMu.Unlock()
+	st.AIHasKey = st.AIKeyEnc != "" // 保存了新 Key 时响应里同步标记
 	writeJSON(w, http.StatusOK, st)
 }
 

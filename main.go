@@ -116,6 +116,7 @@ func main() {
 	}
 
 	api := &API{cfg: cfg, st: st, db: db, limiter: newLoginLimiter(), rl: newRateLimiter()}
+	api.aiKey = loadOrCreateAIMasterKey(cfg.DataDir) // 后台 AI 设置的加密主密钥
 	api.hub = newHub(api)
 
 	mux := http.NewServeMux()
@@ -184,6 +185,7 @@ func main() {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("优雅关闭超时: %v", err)
 		}
+		zeroBytes(api.aiKey) // 退出前清零内存中的 AI 加密主密钥（库里只存密文）
 	}()
 
 	log.Printf("CourseHub %s 启动: http://localhost:%s （站点: %s，存储: %s，提交: %s）",

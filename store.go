@@ -41,6 +41,14 @@ type Settings struct {
 	WebDAVURL   string `json:"webdav_url"`
 	WebDAVUser  string `json:"webdav_username"`
 	WebDAVPass  string `json:"webdav_password"`
+
+	// AI 试卷识别（逐字段优先于环境变量 AI_URL/AI_KEY 等；Key 加密后入库，见 aisecret.go）
+	AIURL         string `json:"ai_url"`
+	AIKeyEnc      string `json:"-"`          // AES-256-GCM 密文（base64），任何接口都不外发
+	AIHasKey      bool   `json:"ai_has_key"` // 只读展示：后台是否已存 Key（不入库，GetSettings 填充）
+	AIModel       string `json:"ai_model"`
+	AIVisionModel string `json:"ai_vision_model"`
+	AIAllowLocal  bool   `json:"ai_allow_local"`
 }
 
 type Course struct {
@@ -156,6 +164,11 @@ CREATE TABLE IF NOT EXISTS settings(
   webdav_url TEXT NOT NULL DEFAULT '',
   webdav_username TEXT NOT NULL DEFAULT '',
   webdav_password TEXT NOT NULL DEFAULT '',
+  ai_url TEXT NOT NULL DEFAULT '',
+  ai_key_enc TEXT NOT NULL DEFAULT '',
+  ai_model TEXT NOT NULL DEFAULT '',
+  ai_vision_model TEXT NOT NULL DEFAULT '',
+  ai_allow_local INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS courses(
@@ -255,6 +268,11 @@ CREATE TABLE IF NOT EXISTS group_reads(
 		`ALTER TABLE settings ADD COLUMN webdav_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE settings ADD COLUMN webdav_username TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE settings ADD COLUMN webdav_password TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN ai_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN ai_key_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN ai_model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN ai_vision_model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN ai_allow_local INTEGER NOT NULL DEFAULT 0`,
 	} {
 		db.Exec(q)
 	}
@@ -301,20 +319,24 @@ func (s *Store) GetSettings() *Settings {
 	st := &Settings{SiteName: "课程中心", RegisterMode: "open"}
 	row := s.db.QueryRow(`SELECT site_name, register_mode, org_invite_code,
 		storage_type, s3_endpoint, s3_bucket, s3_access_key, s3_secret_key, s3_use_ssl,
-		webdav_url, webdav_username, webdav_password FROM settings WHERE id = 1`)
+		webdav_url, webdav_username, webdav_password,
+		ai_url, ai_key_enc, ai_model, ai_vision_model, ai_allow_local FROM settings WHERE id = 1`)
 	if err := row.Scan(&st.SiteName, &st.RegisterMode, &st.OrgInviteCode,
 		&st.StorageType, &st.S3Endpoint, &st.S3Bucket, &st.S3AccessKey, &st.S3SecretKey, &st.S3UseSSL,
-		&st.WebDAVURL, &st.WebDAVUser, &st.WebDAVPass); err != nil {
+		&st.WebDAVURL, &st.WebDAVUser, &st.WebDAVPass,
+		&st.AIURL, &st.AIKeyEnc, &st.AIModel, &st.AIVisionModel, &st.AIAllowLocal); err != nil {
 		return st
 	}
+	st.AIHasKey = st.AIKeyEnc != ""
 	return st
 }
 
 func (s *Store) SaveSettings(st *Settings) error {
 	_, err := s.db.Exec(`INSERT INTO settings(id, site_name, register_mode, org_invite_code,
 		storage_type, s3_endpoint, s3_bucket, s3_access_key, s3_secret_key, s3_use_ssl,
-		webdav_url, webdav_username, webdav_password, updated_at)
-		VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		webdav_url, webdav_username, webdav_password,
+		ai_url, ai_key_enc, ai_model, ai_vision_model, ai_allow_local, updated_at)
+		VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET site_name = excluded.site_name,
 			register_mode = excluded.register_mode, org_invite_code = excluded.org_invite_code,
 			storage_type = excluded.storage_type, s3_endpoint = excluded.s3_endpoint,
@@ -322,10 +344,14 @@ func (s *Store) SaveSettings(st *Settings) error {
 			s3_secret_key = excluded.s3_secret_key, s3_use_ssl = excluded.s3_use_ssl,
 			webdav_url = excluded.webdav_url, webdav_username = excluded.webdav_username,
 			webdav_password = excluded.webdav_password,
+			ai_url = excluded.ai_url, ai_key_enc = excluded.ai_key_enc,
+			ai_model = excluded.ai_model, ai_vision_model = excluded.ai_vision_model,
+			ai_allow_local = excluded.ai_allow_local,
 			updated_at = excluded.updated_at`,
 		st.SiteName, st.RegisterMode, st.OrgInviteCode,
 		st.StorageType, st.S3Endpoint, st.S3Bucket, st.S3AccessKey, st.S3SecretKey, st.S3UseSSL,
-		st.WebDAVURL, st.WebDAVUser, st.WebDAVPass, now())
+		st.WebDAVURL, st.WebDAVUser, st.WebDAVPass,
+		st.AIURL, st.AIKeyEnc, st.AIModel, st.AIVisionModel, st.AIAllowLocal, now())
 	return err
 }
 

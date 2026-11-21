@@ -44,8 +44,8 @@ const paperSystemPrompt = "你是经验丰富的中小学老师，擅长把试�
 
 // handlePaperParse POST /api/paper/parse（multipart：images 多张照片，或 pdf 单个文件）
 func (a *API) handlePaperParse(w http.ResponseWriter, r *http.Request, u *User) {
-	if a.cfg == nil || a.cfg.AIURL == "" {
-		writeErr(w, http.StatusServiceUnavailable, "AI 未配置（设置 AI_URL 环境变量后可用试卷解析）")
+	if _, err := a.aiResolve(); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	// 6 张 × 8MB + multipart 开销；限额在文件校验通过后才扣（坏文件不浪费配额）
