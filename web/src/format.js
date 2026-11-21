@@ -102,6 +102,7 @@ export const PRACTICE_KINDS = [
   { id: 'quiz', name: '考卷练习', icon: 'target' },
   { id: 'word', name: '单词练习', icon: 'book' },
   { id: 'sentence', name: '句子练习', icon: 'quote' },
+  { id: 'speaking', name: '口语跟读', icon: 'mic' },
 ]
 
 // 错题重练是错题本自动生成的类型，不进老师的新建类型下拉，只在这里给展示名
@@ -133,6 +134,7 @@ export const QUESTION_TYPES = [
   { id: 'fill', name: '填空题' },
   { id: 'judge', name: '判断题' },
   { id: 'short', name: '简答题' },
+  { id: 'speak', name: '口语跟读' },
 ]
 
 export function subjectLabel(subject) {

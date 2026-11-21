@@ -43,8 +43,10 @@ func isPrivateIP(ip net.IP) bool {
 }
 
 // clientIP 取真实客户端 IP。
-// 只有当直连方本身是内网/回环地址（也就是我们自己的反代）时才信任 X-Forwarded-For，
+// 只有当直连方本身是内网/回环地址（也就是我们自己的反代）时才信任转发头，
 // 因此公网直连的请求无法靠伪造头绕过登录限流。
+// XFF 取「最后一段」：追加型反代（nginx/Caddy）把真实客户端 IP 追加在末尾，
+// 取第一段会信任到客户端自己伪造的前缀。
 func clientIP(r *http.Request) string {
 	host := r.RemoteAddr
 	if i := strings.LastIndex(host, ":"); i > 0 {
@@ -53,8 +55,9 @@ func clientIP(r *http.Request) string {
 	ip := net.ParseIP(host)
 	if ip != nil && isPrivateIP(ip) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if v := net.ParseIP(first); v != nil {
+			parts := strings.Split(xff, ",")
+			last := strings.TrimSpace(parts[len(parts)-1])
+			if v := net.ParseIP(last); v != nil {
 				return v.String()
 			}
 		}
@@ -91,13 +94,22 @@ func (l *rateLimiter) allow(key string, rate, burst float64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.ops++
-	// 简单的容量控制，避免被刷爆内存
-	if l.ops%2048 == 0 && len(l.buckets) > 4096 {
+	// 容量控制：常规周期性清理闲置桶；超过硬上限时收紧到 1 分钟，
+	// 防止攻击者用海量不同 key 持续刷请求把内存撑爆
+	idle := 10 * time.Minute
+	if len(l.buckets) > 50000 {
+		idle = time.Minute
+	}
+	if (l.ops%2048 == 0 && len(l.buckets) > 4096) || len(l.buckets) > 50000 {
 		for k, b := range l.buckets {
-			if now.Sub(b.last) > 10*time.Minute {
+			if now.Sub(b.last) > idle {
 				delete(l.buckets, k)
 			}
 		}
+	}
+	// 兜底：持续海量新 key 攻击时闲置清理删不掉任何东西，直接重置保住内存上限
+	if len(l.buckets) > 100000 {
+		l.buckets = make(map[string]*bucket)
 	}
 	b := l.buckets[key]
 	if b == nil {

@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+#
+# 自带「英语口语跟读」引擎的镜像（可选，默认 Dockerfile 不装 ASR，保持 ~50MB 单容器）
+#
+#   docker build -f Dockerfile.speech -t course-hub:speech .
+#   docker run -d -p 8080:8080 -v $(pwd)/data:/data course-hub:speech
+#   # 或配合 compose：
+#   docker compose -f docker-compose.yml -f docker-compose.speech.yml up -d --build
+#
+# 为什么单独一层：Alpine/musl 下 whisper 峰值内存约为 glibc 的 4 倍，且编译要装
+# build-base + cmake（约 400MB），不该把这些塞进每个人的默认镜像里。
+# 引擎在 Alpine 里构建，正好和运行镜像的 musl 一致，不会出现「宿主机 glibc 产物
+# 在容器里 exec 不了」的问题。
+#
+# 体积：在默认镜像之上 +12MB 可执行文件 +30MB 模型（换成 base.en 约 +80MB）。
+
+ARG BASE_IMAGE=course-hub:latest
+
+# ---------- 1. 编译 whisper-cli（Release，关闭 GGML_NATIVE）----------
+FROM alpine:3.20 AS asr
+RUN apk add --no-cache build-base cmake curl ca-certificates tar
+ARG WHISPER_REF=aba02defd6bb6ff5de63721c21e3456645c153e2
+ARG WHISPER_REPO=https://github.com/ggml-org/whisper.cpp
+# 跨架构构建时 TARGETARCH 由 buildx 注入：amd64 才加 -march=x86-64-v2，
+# arm64 用 ggml 自己的 NEON 默认，避免在别的机器上 SIGILL
+ARG TARGETARCH
+RUN set -eu; \
+    curl -fL --retry 3 -o /tmp/src.tar.gz "${WHISPER_REPO}/archive/${WHISPER_REF}.tar.gz"; \
+    tar -xzf /tmp/src.tar.gz -C /tmp; \
+    SRC="$(find /tmp -maxdepth 1 -type d -name 'whisper.cpp-*' | head -n1)"; \
+    test -n "$SRC"; \
+    FLAGS=""; \
+    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then FLAGS="-march=x86-64-v2"; fi; \
+    cmake -S "$SRC" -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF \
+      -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" > /dev/null; \
+    cmake --build /tmp/build --target whisper-cli -j "$(nproc)"; \
+    mkdir -p /opt/asr; \
+    install -m 0755 "$(find /tmp/build -type f -name whisper-cli | head -n1)" /opt/asr/whisper-cli; \
+    /opt/asr/whisper-cli --help > /dev/null
+
+# ---------- 2. 模型（HuggingFace，带 SHA256 校验）----------
+ARG MODEL_NAME=ggml-tiny.en-q5_1.bin
+ARG MODEL_SHA256=c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b
+ARG HF_BASE=https://huggingface.co/ggerganov/whisper.cpp/resolve/main
+RUN set -eu; \
+    curl -fL --retry 3 -o "/tmp/${MODEL_NAME}" "${HF_BASE}/${MODEL_NAME}"; \
+    echo "${MODEL_SHA256}  /tmp/${MODEL_NAME}" | sha256sum -c -; \
+    mkdir -p /opt/asr; \
+    mv "/tmp/${MODEL_NAME}" "/opt/asr/${MODEL_NAME}"; \
+    chmod 0644 "/opt/asr/${MODEL_NAME}"
+
+# ---------- 3. 叠到默认镜像上（运行镜像已有 ffmpeg / ffprobe）----------
+FROM ${BASE_IMAGE}
+COPY --from=asr --chown=10001:10001 /opt/asr /opt/asr
+# 换了 MODEL_NAME 记得同步改这里（或用运行时环境变量 WHISPER_MODEL_PATH 覆盖）
+ENV WHISPER_CLI_PATH=/opt/asr/whisper-cli \
+    WHISPER_MODEL_PATH=/opt/asr/ggml-tiny.en-q5_1.bin \
+    WHISPER_THREADS=2 \
+    SPEAKING_CONCURRENCY=1

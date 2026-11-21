@@ -42,6 +42,12 @@ type Config struct {
 	TTSVoice string  // 朗读音色（Edge 音色名，如 en-US-AriaNeural）
 	TTSSpeed float64 // 朗读语速 0.5-2.0，默认 0.9（跟读稍慢更清楚）
 
+	AIURL         string // OpenAI 兼容 chat completions 端点；配置后启用试卷 OCR 解析
+	AIKey         string // AI 端点的 Bearer key
+	AIModel       string // 模型名（默认 gpt-4o-mini）
+	AIVisionModel string // 试卷 OCR 用的视觉模型名（AI_VISION_MODEL，留空用 AIModel）
+	AIAllowLocal  bool   // 允许 AI_URL 指向本地/内网（自托管 Ollama/vLLM 等），默认拒绝以防 SSRF
+
 	DisableCSP bool // 排障用：设 true 关闭 Content-Security-Policy（默认开启）
 
 	FFmpegPath   string // 服务端转码 HLS 用的 ffmpeg 可执行文件（默认 ffmpeg）
@@ -76,6 +82,11 @@ func LoadConfig() *Config {
 		TTSKey:        os.Getenv("TTS_KEY"),
 		TTSVoice:      getenv("TTS_VOICE", "en-US-AriaNeural"),
 		TTSSpeed:      getenvFloat("TTS_SPEED", 0.9),
+		AIURL:         strings.TrimSpace(os.Getenv("AI_URL")),
+		AIKey:         os.Getenv("AI_KEY"),
+		AIModel:       getenv("AI_MODEL", "gpt-4o-mini"),
+		AIVisionModel: strings.TrimSpace(os.Getenv("AI_VISION_MODEL")),
+		AIAllowLocal:  getenv("AI_ALLOW_LOCAL", "false") == "true",
 		DisableCSP:    getenv("CSP_DISABLE", "false") == "true",
 		FFmpegPath:    getenv("FFMPEG_PATH", "ffmpeg"),
 		MaxUploadMB:   getenvInt("MAX_UPLOAD_MB", 4096),

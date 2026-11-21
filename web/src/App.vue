@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { store, loadConfig, refreshUnread, roleLabel } from './store'
 import { connectWS, disconnectWS, onWS } from './ws'
+import { toast } from './ui'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmHost from './components/ConfirmHost.vue'
 import Icon from './components/Icon.vue'
@@ -39,17 +40,26 @@ onMounted(async () => {
   off = onWS((m) => {
     if (m.type === 'presence') store.online = m.ids || []
     else if (m.type === 'chat.new' || m.type === 'group.new' || m.type === 'unread') refreshUnread()
+    else if (m.type === 'gamify' && m.gamify) {
+      store.gamifyTick++
+      if (m.gamify.points > 0) toast(`+${m.gamify.points} 积分${m.gamify.reason ? ' · ' + m.gamify.reason : ''}`, 'success')
+      for (const b of m.gamify.badges || []) toast(`获得新奖章：${b.name}`, 'success', 4200)
+    }
   })
   window.addEventListener('click', closeMenu)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
   if (off) off()
   window.removeEventListener('click', closeMenu)
+  window.removeEventListener('keydown', onKeydown)
   disconnectWS()
 })
 
 function closeMenu() { menuOpen.value = false }
+
+function onKeydown(e) { if (e.key === 'Escape') menuOpen.value = false }
 
 function toggleMenu(e) {
   e.stopPropagation()
@@ -78,6 +88,7 @@ async function logout() {
           <RouterLink to="/" class="nav-link" :class="{ active: route.path === '/' || route.path.startsWith('/course/') }">课程市场</RouterLink>
           <RouterLink v-if="store.user?.role === 'student'" to="/my" class="nav-link">我的课程</RouterLink>
           <RouterLink to="/practice" class="nav-link">{{ isStaff ? '作业批改' : '练习中心' }}</RouterLink>
+          <RouterLink v-if="store.user?.role === 'student'" to="/fun" class="nav-link">学习乐园</RouterLink>
           <RouterLink v-if="isStaff" to="/studio" class="nav-link">老师工作台</RouterLink>
           <RouterLink v-if="isAdmin" to="/admin" class="nav-link">管理后台</RouterLink>
           <RouterLink to="/messages" class="nav-link">消息</RouterLink>
@@ -89,7 +100,8 @@ async function logout() {
             <span v-if="unread" class="badge-dot">{{ unread > 99 ? '99+' : unread }}</span>
           </RouterLink>
           <div class="dropdown">
-            <div class="user-chip" @click="toggleMenu">
+            <div class="user-chip" role="button" tabindex="0" aria-haspopup="menu" :aria-expanded="menuOpen"
+              @click="toggleMenu" @keydown.enter.prevent="toggleMenu" @keydown.space.prevent="toggleMenu">
               <span class="avatar" :class="store.user?.role">{{ (store.user?.display_name || '?')[0] }}</span>
               <span class="user-name">{{ store.user?.display_name }}</span>
               <span class="role-tag" :class="store.user?.role">{{ roleLabel(store.user?.role) }}</span>

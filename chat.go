@@ -52,6 +52,7 @@ type serverMsg struct {
 	IDs       []int64         `json:"ids,omitempty"`
 	Message   string          `json:"message,omitempty"`
 	Online    bool            `json:"online,omitempty"`
+	Gamify    *gamifyPush     `json:"gamify,omitempty"` // 积分/奖章变动推送
 }
 
 type client struct {
@@ -81,6 +82,7 @@ func (h *Hub) add(c *client) {
 	}
 	set[c] = struct{}{}
 	h.mu.Unlock()
+	h.api.flushGamify(c.user.ID)
 	h.broadcastPresence()
 }
 
@@ -202,14 +204,9 @@ func (a *API) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	uid, ok := parseSessionToken(a.cfg.Secret, c.Value)
+	u, ok := a.sessionUser(c.Value)
 	if !ok {
-		writeErr(w, http.StatusUnauthorized, "登录已过期")
-		return
-	}
-	u, err := a.db.GetUser(uid)
-	if err != nil || u.Status != "active" {
-		writeErr(w, http.StatusUnauthorized, "账号无效")
+		writeErr(w, http.StatusUnauthorized, "登录已过期或已失效，请重新登录")
 		return
 	}
 	ws, err := wsUpgrader.Upgrade(w, r, nil)

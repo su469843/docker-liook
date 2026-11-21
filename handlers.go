@@ -31,6 +31,10 @@ type API struct {
 	// 通用限流（注册 / 登录 IP / 聊天 / 信令）
 	rl *rateLimiter
 
+	// 离线期间的积分/奖章推送暂存（WS 上线补推）
+	gmMu      sync.Mutex
+	gmPending map[int64][]*gamifyPush
+
 	// TTS 朗读音频缓存（/api/tts 代理用，惰性初始化）
 	ttsC *ttsCache
 }
@@ -125,6 +129,18 @@ func (a *API) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/practices/{id}/files", a.requireUser(a.handleUploadPracticeFile))
 	mux.HandleFunc("GET /api/practice-files/{key...}", a.requireUser(a.handleServePracticeFile))
 	mux.HandleFunc("GET /api/question-bank", a.requireRole(a.handleQuestionBank, "teacher", "admin"))
+	// 英语口语跟读：本地 whisper.cpp 评分（未配置时前端自动退回「交给老师批改」）
+	mux.HandleFunc("GET /api/speaking/status", a.requireUser(a.handleSpeakingStatus))
+	mux.HandleFunc("POST /api/practices/{id}/speaking/score", a.requireUser(a.handleSpeakingScore))
+
+	// 趣味激励（积分/奖章/排行榜/知识小游戏）
+	mux.HandleFunc("GET /api/gamify/me", a.requireUser(a.handleGamifyMe))
+	mux.HandleFunc("GET /api/gamify/leaderboard", a.requireUser(a.handleGamifyLeaderboard))
+	mux.HandleFunc("POST /api/gamify/game/start", a.requireRole(a.handleGameStart, "student"))
+	mux.HandleFunc("POST /api/gamify/game/finish", a.requireRole(a.handleGameFinish, "student"))
+
+	// 试卷 OCR 解析（照片走视觉模型，PDF 抽文本层；草稿在出题弹窗审核后并入练习）
+	mux.HandleFunc("POST /api/paper/parse", a.requireRole(a.handlePaperParse, "teacher", "admin"))
 	mux.HandleFunc("GET /api/tts", a.requireUser(a.handleTTS))
 	mux.HandleFunc("GET /api/practices/{id}/submissions", a.requireUser(a.handleListPracticeSubmissions))
 	mux.HandleFunc("POST /api/practices/{id}/submissions/{sid}/grade", a.requireUser(a.handleGradePracticeSubmission))

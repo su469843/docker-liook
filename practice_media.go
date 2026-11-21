@@ -349,7 +349,7 @@ func (a *API) handleUploadPracticeFile(w http.ResponseWriter, r *http.Request, u
 			return
 		}
 	case "audio":
-		if !p.AllowVoice {
+		if !p.AllowVoice && p.Kind != "speaking" {
 			writeErr(w, 400, "本次作业不允许语音提交")
 			return
 		}

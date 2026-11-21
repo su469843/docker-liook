@@ -17,37 +17,40 @@ import (
 const sessionCookie = "coursehub_session"
 const sessionMaxAge = 7 * 24 * 3600
 
-func makeSessionToken(secret string, userID int64) string {
+func makeSessionToken(secret string, userID, epoch int64) string {
 	exp := time.Now().Add(time.Duration(sessionMaxAge) * time.Second).Unix()
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "u:%d:%d", userID, exp)
-	payload := fmt.Sprintf("%d.%d", userID, exp)
+	fmt.Fprintf(mac, "u:%d:%d:%d", userID, exp, epoch)
+	payload := fmt.Sprintf("%d.%d.%d", userID, exp, epoch)
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func parseSessionToken(secret, tok string) (int64, bool) {
+// parseSessionToken 返回用户 ID 与会话 epoch。epoch 与库中不一致即视为已吊销
+// （登出/改密码会递增 epoch），旧格式（无 epoch）令牌一律拒绝。
+func parseSessionToken(secret, tok string) (int64, int64, bool) {
 	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return 0, false
+	if len(parts) != 4 {
+		return 0, 0, false
 	}
 	uid, err1 := strconv.ParseInt(parts[0], 10, 64)
 	exp, err2 := strconv.ParseInt(parts[1], 10, 64)
-	if err1 != nil || err2 != nil || uid <= 0 || time.Now().Unix() > exp {
-		return 0, false
+	epoch, err3 := strconv.ParseInt(parts[2], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || uid <= 0 || epoch < 0 || time.Now().Unix() > exp {
+		return 0, 0, false
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "u:%d:%d", uid, exp)
+	fmt.Fprintf(mac, "u:%d:%d:%d", uid, exp, epoch)
 	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(parts[2])) {
-		return 0, false
+	if !hmac.Equal([]byte(want), []byte(parts[3])) {
+		return 0, 0, false
 	}
-	return uid, true
+	return uid, epoch, true
 }
 
-func setSessionCookie(w http.ResponseWriter, secret string, userID int64, secure bool) {
+func setSessionCookie(w http.ResponseWriter, secret string, userID, epoch int64, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
-		Value:    makeSessionToken(secret, userID),
+		Value:    makeSessionToken(secret, userID, epoch),
 		Path:     "/",
 		MaxAge:   sessionMaxAge,
 		HttpOnly: true,
@@ -79,6 +82,19 @@ func sameOrigin(r *http.Request) bool {
 	return u.Host == r.Host
 }
 
+// sessionUser 解析会话令牌并校验吊销 epoch 与账号状态（HTTP/WS/媒体共用）
+func (a *API) sessionUser(tok string) (*User, bool) {
+	uid, epoch, ok := parseSessionToken(a.cfg.Secret, tok)
+	if !ok {
+		return nil, false
+	}
+	u, err := a.db.GetUser(uid)
+	if err != nil || u.Status != "active" || u.SessionEpoch != epoch {
+		return nil, false
+	}
+	return u, true
+}
+
 // requireUser 鉴权中间件：加载当前用户，注入 handler
 func (a *API) requireUser(h func(http.ResponseWriter, *http.Request, *User)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -91,14 +107,9 @@ func (a *API) requireUser(h func(http.ResponseWriter, *http.Request, *User)) htt
 			writeErr(w, http.StatusUnauthorized, "未登录")
 			return
 		}
-		uid, ok := parseSessionToken(a.cfg.Secret, c.Value)
+		u, ok := a.sessionUser(c.Value)
 		if !ok {
-			writeErr(w, http.StatusUnauthorized, "登录已过期")
-			return
-		}
-		u, err := a.db.GetUser(uid)
-		if err != nil || u.Status != "active" {
-			writeErr(w, http.StatusUnauthorized, "账号不存在或已被禁用")
+			writeErr(w, http.StatusUnauthorized, "登录已过期或已失效，请重新登录")
 			return
 		}
 		h(w, r, u)

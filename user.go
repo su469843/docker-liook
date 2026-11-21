@@ -16,6 +16,7 @@ import (
 type loginLimiter struct {
 	mu    sync.Mutex
 	fails map[string][]time.Time
+	ops   int
 }
 
 const maxFails = 10
@@ -41,6 +42,19 @@ func (l *loginLimiter) recordFail(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.fails[key] = append(l.fails[key], time.Now())
+	l.ops++
+	// 周期清理过期 key，避免海量不同 IP/用户名组合撑爆内存
+	if l.ops%1024 == 0 {
+		now := time.Now()
+		for k, ts := range l.fails {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) > failWindow {
+				delete(l.fails, k)
+			}
+		}
+	}
+	if len(l.fails) > 100000 {
+		l.fails = make(map[string][]time.Time)
+	}
 }
 
 func (l *loginLimiter) reset(key string) {
@@ -110,7 +124,7 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "用户名已被占用")
 		return
 	}
-	setSessionCookie(w, a.cfg.Secret, id, a.cfg.CookieSecure)
+	setSessionCookie(w, a.cfg.Secret, id, 0, a.cfg.CookieSecure)
 	u, _ := a.db.GetUser(id)
 	writeJSON(w, http.StatusOK, u)
 }
@@ -154,11 +168,16 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limiter.reset(key)
-	setSessionCookie(w, a.cfg.Secret, u.ID, a.cfg.CookieSecure)
+	setSessionCookie(w, a.cfg.Secret, u.ID, u.SessionEpoch, a.cfg.CookieSecure)
+	if u.Role == "student" {
+		a.awardAndNotify(u.ID, 2, "login", "", 0)
+	}
 	writeJSON(w, http.StatusOK, u)
 }
 
 func (a *API) handleLogout(w http.ResponseWriter, r *http.Request, u *User) {
+	// 服务端吊销：被复制/窃取的旧令牌立即失效（所有设备）
+	_ = a.db.BumpSessionEpoch(u.ID)
 	clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -176,6 +195,7 @@ func (a *API) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"allow_register": st.RegisterMode != "closed",
 		"need_invite":    st.RegisterMode == "invite",
 		"tts":            a.cfg != nil && a.cfg.TTSURL != "",
+		"ai":             a.cfg != nil && a.cfg.AIURL != "",
 		"version":        version,
 		"commit":         commit,
 		"build_time":     buildTime,

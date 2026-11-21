@@ -8,7 +8,8 @@ export const store = reactive({
   config: { site_name: '课程中心', register_mode: 'open', allow_register: true, need_invite: false, version: '', commit: '' },
   online: [],
   unreadPrivate: 0,
-  unreadGroup: 0
+  unreadGroup: 0,
+  gamifyTick: 0 // 积分/奖章变动计数（WS gamify 事件 +1，学习乐园据此刷新）
 })
 
 export async function loadMe() {

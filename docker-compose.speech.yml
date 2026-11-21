@@ -1,0 +1,35 @@
+# 英语口语跟读自动打分（可选叠加层）
+#
+#   docker compose -f docker-compose.yml -f docker-compose.speech.yml up -d --build
+#
+# 只在默认 compose 之上做两件事：
+#   1) 改用 Dockerfile.speech 构建（镜像里带 whisper-cli + tiny.en 模型）；
+#   2) 把引擎路径写进容器环境 —— 基础 docker-compose.yml 里这几个变量默认是空串，
+#      空串会被 compose 覆盖掉镜像 ENV，所以这里必须显式给值。
+#
+# 顺序要求：Dockerfile.speech 是「在默认镜像上叠一层」，所以先构建一次默认镜像：
+#   docker compose up -d --build          # 产出 course-hub:latest
+#   docker compose -f docker-compose.yml -f docker-compose.speech.yml up -d --build
+# 基线镜像名不是 course-hub:latest 时，用 SPEECH_BASE_IMAGE 指定。
+#
+# 不想自己构建镜像也可以：先用 scripts/setup-speech.sh 把引擎装到宿主机的
+# ./data/asr/（注意得是 musl 构建，Alpine 容器里跑不了 glibc 产物），
+# 那时只保留下面 environment 里的线程数/并发数即可，路径留空会走 数据目录/asr 默认值。
+
+services:
+  course-hub:
+    build:
+      dockerfile: Dockerfile.speech
+      args:
+        BASE_IMAGE: ${SPEECH_BASE_IMAGE:-course-hub:latest}
+        # 想要更高的准确率可换成 base.en-q5_1（内存约翻倍，记得同步改 SHA256）
+        MODEL_NAME: ${SPEECH_MODEL_FILE:-ggml-tiny.en-q5_1.bin}
+        MODEL_SHA256: ${SPEECH_MODEL_SHA256:-c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b}
+    image: ${SPEECH_IMAGE:-course-hub:speech}
+    environment:
+      WHISPER_CLI_PATH: /opt/asr/whisper-cli
+      WHISPER_MODEL_PATH: /opt/asr/${SPEECH_MODEL_FILE:-ggml-tiny.en-q5_1.bin}
+      WHISPER_THREADS: ${WHISPER_THREADS:-2}
+      WHISPER_TIMEOUT: ${WHISPER_TIMEOUT:-60}
+      SPEAKING_MAX_SECONDS: ${SPEAKING_MAX_SECONDS:-60}
+      SPEAKING_CONCURRENCY: ${SPEAKING_CONCURRENCY:-1}

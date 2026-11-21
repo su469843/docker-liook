@@ -27,8 +27,9 @@
 - 🛒 **课程市场**：老师把课程「上架市场」后，学员可以自己在市场里选课加入；没上架的课程只能凭邀请码加入
 - 🎬 **服务端转码 HLS**：源视频直传/分片上传到存储后端，服务器用 ffmpeg 切成 HLS 并 **AES-128 加密**；播放地址是 **带有效期的签名 URL**，过期/外链盗用直接失效（没装 ffmpeg 时自动退化为 MP4 + HTTP Range 渐进播放）
 - 📝 **三种课时类型**：视频课时（HLS 播放）、图文课时（富文本编辑器，支持插图）、文档课时（PDF / Word / PPT / 文本，在线预览或下载）
-- ✍️ **作业 / 练习 / 打卡**：老师按课程出「作业 / 考卷 / 单词 / 句子」练习，题型支持选择、填空、判断、简答；**客观题交卷即自动判分**，含简答题时老师批改后出总分。题目可从**内置题库一键导入**（仁爱版/小学/四级英语词表、初中数学、语文古诗文默写），数学/语文题干与选项支持 **LaTeX 公式**（KaTeX 渲染）；英语单词/句子题旁有 **🔊 朗读按钮**（TTS 默认走**服务器代理的自建 Worker**：API key 只在服务端、按登录态鉴权、带全站内存缓存；也可 Worker 直连或浏览器内置发音，音频一律不落存储）；学员端有**单词/句子每日打卡**（连续天数、本月与累计统计），老师可查看课程学员打卡情况
+- ✍️ **作业 / 练习 / 打卡**：老师按课程出「作业 / 考卷 / 单词 / 句子」练习，题型支持选择、填空、判断、简答、口语跟读；**客观题交卷即自动判分**，含简答题时老师批改后出总分。题目可从**内置题库一键导入**（仁爱版/小学/四级英语词表、初中数学、语文古诗文默写），数学/语文题干与选项支持 **LaTeX 公式**（KaTeX 渲染）；英语单词/句子题旁有 **🔊 朗读按钮**（TTS 默认走**服务器代理的自建 Worker**：API key 只在服务端、按登录态鉴权、带全站内存缓存；也可 Worker 直连或浏览器内置发音，音频一律不落存储）；学员端有**单词/句子每日打卡**（连续天数、本月与累计统计），老师可查看课程学员打卡情况
 - 📸 **拍照 / 语音作业 + 圈画批注**：学员交作业可以**拍照上传**（超过 3MB 的图片前端自动压缩到 3MB 内再传）或**录语音**提交；老师批改时在作业图片上**圈画批注**（画笔/圈/方框/箭头/文字，按原图像素坐标存储，换端不变形），评语可**一键插入国际音标**（内置常用音标键盘），还能给学员录**≤3 分钟的语音点评**
+- 🗣️ **英语口语跟读自动打分**：老师把要读的英文句子写成口语题题干，学员按题录音（默认 ≤60 秒），服务端用**本地 whisper.cpp** 识别并对齐，当场给出总分 + 逐词反馈（读对/读错/漏读）+ 识别文本，交卷时按分值折算计入总分；老师批改页可听录音、看逐项分数并覆盖总分。**没配置引擎时自动退化为「交卷后老师人工批改」**，主服务仍是单容器纯 Go，默认镜像不内置 ASR
 - 🧾 **错题本 / 错题重练**：交卷出分后，答错的客观题自动收进错题本，按练习分组（简答题不算对错、不收）；学员可一键把某份练习里的错题合成一份新练习（普通模式、不计时）重新做一遍
 - 💬 **课程群聊 + 私聊**：加入课程后自动获得「任课老师私聊」与「课程群聊」，群里可以**引用某个课时的某个播放时间点**，点一下直接跳到那一段
 - 🎨 **手绘矢量图标**：全站图标与聊天表情都是内置的手绘 SVG（不依赖 emoji 字体，任何系统上显示一致、不发虚）
@@ -335,6 +336,12 @@ go run .
 | `TURN_SECRET` | coturn `use-auth-secret` 共享密钥：配置后下发 2 小时临时账号，比固定账号更安全 | - |
 | `TTS_URL` / `TTS_KEY` | 可选朗读代理：OpenAI 兼容 TTS 端点与 Bearer key。配置后单词/句子练习的 🔊 走 `/api/tts`（登录态鉴权 + 每用户限流 + 服务端内存缓存），key 不进前端；不配置则回退 Worker 直连或浏览器内置发音 | - |
 | `TTS_VOICE` / `TTS_SPEED` | 朗读音色（Edge 音色名）与语速（0.5-2.0） | `en-US-AriaNeural` / `0.9` |
+| `WHISPER_CLI_PATH` | 英语口语跟读评分：whisper.cpp 的 `whisper-cli` 可执行文件。留空时找 `数据目录/asr/whisper-cli`，再退回 PATH；找不到则自动退化为「老师人工批改」 | - |
+| `WHISPER_MODEL_PATH` | ggml 模型文件（建议 `tiny.en` q5_1，约 30MB）。必须存在且 >1MB 才算就绪 | - |
+| `WHISPER_THREADS` | 单次识别用的线程数（小机器别开太大，直接决定峰值内存和耗时） | `2` |
+| `WHISPER_TIMEOUT` | 单次评分的超时秒数（5-600） | `60` |
+| `SPEAKING_MAX_SECONDS` | 学员口语录音时长上限（秒，5-180），前端录音按钮同步限制 | `60` |
+| `SPEAKING_CONCURRENCY` | 同时评分的任务数（内部再夹到 4；人多时排队而不是把内存打爆） | `1` |
 | `CSP_DISABLE` | 排障用：设 `true` 关闭 Content-Security-Policy（默认开启） | `false` |
 
 > `SITE_NAME` / `REGISTER_MODE` / `ORG_INVITE_CODE` 只在数据库**首次初始化**时生效，之后以「后台管理 → 注册设置」里的值为准（避免重启把后台设置覆盖掉）。
@@ -359,6 +366,69 @@ go run .
 - **大文件**：默认直传适合 ≤1GB；更大的文件在弹窗里选「分片上传」，单片失败可重传，服务端按片落盘再合并。
 - **磁盘/带宽**：源文件与切片都会进存储后端；接 S3 / WebDAV 后本机只留数据库，省空间。
 - 文档课时最大 200MB，聊天图片 ≤10MB；作业拍照图片服务端上限 10MB（前端超 3MB 自动压缩后再传），录音 ≤25MB。
+
+## 🗣️ 英语口语跟读自动打分（可选，纯本地）
+
+老师出题时选「口语跟读」，把要读的英文句子写进题干；学员点录音（默认 ≤60 秒）→ 服务端用
+本地 whisper.cpp 识别 → 立刻给出总分 + 逐词反馈（读对的词绿色、读错的词橙色带「听到了什么」、
+漏读的词红色删除线），交卷时该题得分按 `分值 × 得分率` 计入总分。
+
+```
+学员录音（webm/opus 或 m4a） → 存储后端 practice/{练习}/{学员}/{随机}.webm
+  → ffmpeg 转 16kHz 单声道 wav → ffprobe 校验时长（超 SPEAKING_MAX_SECONDS 直接拒）
+  → whisper-cli -ojf --prompt=<题干>（带提示词识别，专有名词更准）
+  → 与题干做 Needleman-Wunsch 对齐 → 准确度 / 完整度 / 清晰度 / 流畅度
+  → overall = 0.45·准确 + 0.15·完整 + 0.20·清晰 + 0.20·流畅（准确率 <50 时封顶 50）
+```
+
+- **不配也不报错**：`whisper-cli`、模型或 ffmpeg 任缺其一，`GET /api/speaking/status` 返回
+  `enabled=false`，口语题自动变成「交卷后由老师人工批改」，其它功能完全不受影响。
+- **默认镜像不含 ASR**：Alpine/musl 下 whisper 峰值内存约 4 倍，官方镜像保持小巧；
+  要开自动评分就在服务器上跑一次 `scripts/setup-speech.sh`（装到 `数据目录/asr/`），
+  或按下面「自带依赖的镜像」自己构建。
+- **资源占用**：`tiny.en` q5_1 模型（约 30MB）常驻只在评分那几秒，`WHISPER_THREADS=2`、
+  `SPEAKING_CONCURRENCY=1`，一次评分通常 1~5 秒；多人同时提交会排队，不会把内存打爆。
+- **老师端**：批改弹窗里能听录音、看逐词反馈与四项分数，也可以直接改总分（机器分只是建议）。
+- **及格线**：`overall ≥ 60` 记为「答对」，进成绩；口语题按次评分，不进错题本。
+- **隐私**：音频只进自己的存储后端，识别全程在本机完成，不出站、不上传第三方。
+
+### 开启步骤（按部署方式二选一）
+
+**A. systemd / 直接跑二进制（Debian/Ubuntu 等 glibc 主机）**
+
+```bash
+# 1) 在本机编译 whisper-cli + 下载 tiny.en q5_1 模型（CMake Release，带 SHA256 校验），默认装到 ./data/asr/
+scripts/setup-speech.sh
+# 2) 指路径（不指也行：默认就是 数据目录/asr/whisper-cli + 数据目录/asr/ggml-tiny.en-q5_1.bin）
+export WHISPER_CLI_PATH=/srv/coursehub/data/asr/whisper-cli
+export WHISPER_MODEL_PATH=/srv/coursehub/data/asr/ggml-tiny.en-q5_1.bin
+export FFMPEG_PATH=/usr/bin/ffmpeg
+# 3) 重启服务后确认 enabled=true（登录态下查询）
+curl -s -b cookie.txt http://127.0.0.1:8080/api/speaking/status
+```
+
+**B. Docker（官方 Alpine 镜像）**
+
+```bash
+# 官方镜像不内置 ASR；用叠加层把 whisper-cli + tiny 模型打进镜像
+# （在 Alpine 内构建，避免 glibc 产物放进 musl 容器无法执行）
+docker compose -f docker-compose.yml -f docker-compose.speech.yml up -d --build
+# 然后同样 curl /api/speaking/status 确认 enabled=true
+```
+
+> ⚠️ 不要把宿主机用 `setup-speech.sh` 编译出的 glibc 版 `whisper-cli` 挂进 Alpine 容器：
+> musl 找不到 glibc 动态链接器，会报 `No such file or directory`。官方 Alpine 镜像请用 B 方案。
+> musl 下 whisper 的峰值内存约为 glibc 的 4 倍（60 秒录音约 600~800MB）；2GB 机器仍可运行，
+> 但更宽裕的是 4GB。若追求更低内存，可自行用 Debian slim 作为运行镜像构建。
+
+### 自带依赖的镜像（可选）
+
+官方 `Dockerfile` 不改（默认镜像继续不装 ASR）。想要「构建即可用」就另建一层：
+
+```bash
+docker build -f Dockerfile.speech -t course-hub:speech .
+# 或 docker compose -f docker-compose.yml -f docker-compose.speech.yml up -d --build
+```
 
 ## 📡 API 一览（供二次开发）
 
@@ -412,13 +482,15 @@ POST   /api/chat/upload              聊天图片上传（同上，语义化别�
 GET    /api/question-bank             内置题库集合（?subject=english|math|chinese 过滤，老师/管理员出题时导入）
 GET    /api/tts?text=                  朗读代理：转发自建 TTS Worker 并流回 MP3（登录用户，服务端缓存与限流）
 GET    /api/practices?course_id=       练习列表（学员=已加入课程的已发布练习，含我的提交状态；老师=自己课程；管理员=全部）
-POST   /api/courses/:id/practices      {title,kind:homework|quiz|word|sentence,subject,deadline?,duration?,published?,allow_photo?,allow_voice?,questions:[{type,stem,options?,answer,score,analysis?}]} 老师布置作业/练习
+POST   /api/courses/:id/practices      {title,kind:homework|quiz|word|sentence|redo|speaking,subject,deadline?,duration?,published?,allow_photo?,allow_voice?,questions:[{type:choice|fill|judge|short|speak,stem,options?,answer,score,analysis?}]} 老师布置作业/练习（口语题 type=speak，题干就是要跟读的英文句，无需 answer）
 GET    /api/practices/:id              练习详情 {practice,questions,submission}（交卷前不返回标准答案）
 PUT    /api/practices/:id              修改练习/题目（已有学员提交后不能再改题）
 DELETE /api/practices/:id              删除练习及其提交记录与附件
 POST   /api/practices/:id/files        multipart 上传作业附件（拍照图片 ≤10MB，前端超 3MB 自动压缩；录音 ≤25MB）
 GET    /api/practice-files/:key        作业附件 / 圈画批注底图（按 key 校验归属后下发）
-POST   /api/practices/:id/submit       {answers:[{question_id,answer}],attachments?:[{key,kind,name,size,duration}]} 学员交卷：客观题自动判分，简答题待批改
+POST   /api/practices/:id/submit       {answers:[{question_id,answer}],attachments?:[{key,kind,name,size,duration}]} 学员交卷：客观题自动判分，简答题待批改（口语题的 answer 是录音 key，已有评分直接计分，否则当场补评或转人工）
+GET    /api/speaking/status            口语自动评分能力 {enabled,provider,model,max_seconds,threads,pass_score}（学员看不到部署细节；未启用时带可行动的 reason）
+POST   /api/practices/:id/speaking/score {question_id,file_key} 学员录音即时评分 → SpeakingScore（未配置引擎 503，超时 504，超长 400）
 GET    /api/practices/:id/submissions  提交列表（老师/管理员）
 POST   /api/practices/:id/submissions/:sid/grade  {score,comment?,annotations?:{附件key:[圈画图形]},feedback_audio?,feedback_audio_duration?} 老师批改出总分（可附圈画批注与语音点评）
 POST   /api/practices/:id/submissions/:sid/feedback-audio  上传语音点评（≤3 分钟）
@@ -468,6 +540,10 @@ store.go       SQLite 模型与查询（用户/课程/课时/选课/市场/消�
 practice_store.go     作业/练习/打卡/错题本：表结构、模型、自动判分与查询
 practice_handlers.go  作业/练习/打卡/错题本 REST 接口（出题、交卷、批改、错题重练、打卡统计）
 practice_media.go     作业附件（拍照/录音）与老师圈画批注的存储、鉴权与下发
+speaking_scoring.go   英语口语跟读打分：文本归一化、词对齐、四项分数（纯计算，不依赖外部程序）
+speaking_store.go     口语评分结果存取（speaking_scores 表，长内容进 detail JSON）
+speaking.go           whisper.cpp / ffmpeg 外部进程调用：配置探测、并发闸、超时与临时目录
+speaking_handlers.go  口语接口：/api/speaking/status、/api/practices/:id/speaking/score（未配置引擎时自动转人工批改）
 questionbank.go       内置题库（英语词表四选一自动出题、数学 LaTeX、古诗文默写）
 storage.go     存储抽象：local / S3 / WebDAV
 handlers.go    课程、市场、课时、HLS/文档代理等 REST 路由
@@ -476,22 +552,27 @@ sanitize.go    图文课时 HTML 白名单清洗（防 XSS）
 ws_test.go     端到端测试
 practice_test.go      作业/练习/打卡/错题本：判分单测 + 端到端接口测试
 practice_media_test.go        附件与批注：key 校验、上传下发权限、批注形状校验
+speaking_scoring_test.go      口语打分单测：归一化、对齐、分数上下界与幻觉判定
+speaking_handlers_test.go     口语接口链路测试（不依赖引擎：权限、参数、降级人工批改、计分）
+speaking_e2e_test.go          真实 whisper.cpp 端到端冒烟（SPEAK_E2E=1 且配好引擎才跑）
 version_test.go       /healthz 版本信息测试
 web/           Vue 3 前端（Vite）：市场 / 我的课程 / 学习页 / 教学中心 / 练习中心 / 后台管理
   src/style.css    小鹅通风格设计系统
   src/files.js     作业附件工具：图片压缩（>3MB 自动压小）、上传、录音格式选择
-  src/components/  VideoPlayer(课件播放) / RichEditor(图文) / GroupChat(课程群) / AnnotationEditor+AnnotationLayer(圈画批注) / AttachmentList(作业附件) / AudioRecorder+VoiceFeedback(录音与语音点评) / FormulaText(LaTeX 渲染) / Modal / Toast…
+  src/components/  VideoPlayer(课件播放) / RichEditor(图文) / GroupChat(课程群) / AnnotationEditor+AnnotationLayer(圈画批注) / AttachmentList(作业附件) / AudioRecorder+VoiceFeedback(录音与语音点评) / SpeakingQuestion(口语跟读：录音+即时评分+逐词反馈) / FormulaText(LaTeX 渲染) / Modal / Toast…
   src/views/       Login / Market / MyCourses / CourseDetail / Learn / Messages / PracticeCenter / PracticeDetail / WrongBook / Studio / StudioCourse / StudioPractice / Admin
 
 tools/wordlib/         词书 PDF → JSON 词库的离线抽取工具（词表落后缀 `vocab/`，该目录已 gitignore，仅本站教学自用）
 
-Dockerfile             多阶段构建（前端 → 静态二进制 → alpine，约 50MB）
+Dockerfile             多阶段构建（前端 → 静态二进制 → alpine，约 50MB，不含 ASR）
+Dockerfile.speech      在默认镜像上叠一层，自带 whisper-cli + 英文小模型（可选）
 docker-compose.yml     一键部署（支持 --build 或拉取镜像仓库镜像）
+docker-compose.speech.yml  compose 叠加层：启用口语自动评分
 .dockerignore          构建上下文裁剪
 .github/workflows/     ci.yml（测试）与 docker.yml（多架构镜像推送 GHCR）
 deploy/                systemd unit 与环境变量模板（不用 Docker 时）
 docs/                  文档：部署指南（DEPLOYMENT.md）与二次开发指南（DEVELOPMENT.md），均有中英文版
-scripts/               版本号计算（version.sh）与构建脚本：交叉编译 Linux 二进制、打带版本号的镜像
+scripts/               版本号计算（version.sh）、构建脚本（交叉编译 Linux 二进制、打带版本号的镜像）、口语引擎安装（setup-speech.sh）
 ```
 
 ## 🖥️ 界面速览

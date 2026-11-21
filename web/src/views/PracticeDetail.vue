@@ -10,6 +10,7 @@ import Icon from '../components/Icon.vue'
 import FormulaText from '../components/FormulaText.vue'
 import AudioRecorder from '../components/AudioRecorder.vue'
 import AttachmentList from '../components/AttachmentList.vue'
+import SpeakingQuestion from '../components/SpeakingQuestion.vue'
 
 const route = useRoute()
 
@@ -22,6 +23,11 @@ const attachments = ref([])
 const uploadingPhotos = ref(false)
 const cameraInput = ref(null)
 const galleryInput = ref(null)
+// 口语跟读：/api/speaking/status 决定「即时自动评分」还是「交卷后老师批改」
+const asr = ref(null)
+// 题目 ID → 是否正在评分，评分中禁止交卷（否则会漏掉刚跑出来的分数）
+const scoringMap = reactive({})
+const scoringAny = computed(() => Object.values(scoringMap).some(Boolean))
 
 const practice = computed(() => data.value?.practice || null)
 const questions = computed(() => data.value?.questions || [])
@@ -33,6 +39,7 @@ const reveal = computed(() => canManage.value || !!submission.value?.graded)
 const done = computed(() => !!submission.value)
 const photoAtts = computed(() => attachments.value.filter((a) => a.kind === 'image'))
 const audioAtts = computed(() => attachments.value.filter((a) => a.kind === 'audio'))
+const hasSpeak = computed(() => questions.value.some((q) => q.type === 'speak'))
 
 // 题目加载后预拉一遍 TTS 音频（没配置 VITE_TTS_URL 时 preload 是空操作，不发生任何请求）
 watch(questions, (qs) => {
@@ -74,6 +81,18 @@ function correctOf(qid) {
   return hit ? !!hit.correct : false
 }
 
+// 口语题的作答是录音 key，评分明细在 answers[].speaking 里
+function speakingOf(qid) {
+  const hit = (submission.value?.answers || []).find((a) => a.question_id === qid)
+  return hit?.speaking || null
+}
+
+function speakBadge(qid) {
+  const sc = speakingOf(qid)
+  if (!sc || !sc.graded) return '待老师批改'
+  return `口语 ${fmtScore(sc.overall)} 分`
+}
+
 function optionClass(q, i) {
   const l = letter(i)
   const mine = String(myAnswer(q.id) || '').toUpperCase()
@@ -90,6 +109,13 @@ async function load() {
     data.value = await api(`/api/practices/${route.params.id}`)
     for (const q of questions.value) {
       if (!(q.id in answers)) answers[q.id] = ''
+    }
+    if (hasSpeak.value && !asr.value) {
+      try {
+        asr.value = await api('/api/speaking/status')
+      } catch {
+        asr.value = null // 拿不到状态就按「未开启」处理：仍可录音，交卷后老师批改
+      }
     }
   } catch (e) {
     err.value = e.message
@@ -139,6 +165,10 @@ function removeAttachment(att) {
 
 async function submit() {
   if (submitting.value || done.value) return
+  if (scoringAny.value) {
+    toastErr('口语评分还在进行中，等它跑完再交卷')
+    return
+  }
   if (!questions.value.length && !attachments.value.length) {
     toastErr('请先拍照或录音，再提交作业')
     return
@@ -238,7 +268,7 @@ async function submit() {
             <Icon name="clock" :size="20" />
             <b>已交卷，等待老师批改</b>
             <span class="muted small">
-              <template v-if="questions.length">客观题已得 {{ fmtScore(submission.score) }} 分，简答题 / 照片批改后出总分</template>
+              <template v-if="questions.length">客观题{{ hasSpeak ? '和口语录音' : '' }}已得 {{ fmtScore(submission.score) }} 分，简答题 / 照片批改后出总分</template>
               <template v-else>老师批改照片 / 语音后会给出评语和分数</template>
             </span>
           </div>
@@ -266,14 +296,23 @@ async function submit() {
       <div v-for="(q, qi) in questions" :key="q.id" class="q-block">
         <div class="row" style="justify-content:space-between;align-items:flex-start">
           <div class="q-stem">
-            {{ qi + 1 }}. <FormulaText :text="q.stem" />
-            <span class="muted small">（{{ q.type === 'short' ? '简答' : q.type === 'choice' ? '选择' : q.type === 'judge' ? '判断' : '填空' }} · {{ q.score }} 分）</span>
-            <button v-if="hasEnglish(q.stem)" class="speak-btn" type="button" title="朗读" @click="speak(q.stem)">
-              <Icon name="volume" :size="14" />
-            </button>
+            <template v-if="q.type === 'speak'">
+              {{ qi + 1 }}. 朗读下面这句话
+              <span class="muted small">（口语跟读 · {{ q.score }} 分）</span>
+            </template>
+            <template v-else>
+              {{ qi + 1 }}. <FormulaText :text="q.stem" />
+              <span class="muted small">（{{ q.type === 'short' ? '简答' : q.type === 'choice' ? '选择' : q.type === 'judge' ? '判断' : '填空' }} · {{ q.score }} 分）</span>
+              <button v-if="hasEnglish(q.stem)" class="speak-btn" type="button" title="朗读" @click="speak(q.stem)">
+                <Icon name="volume" :size="14" />
+              </button>
+            </template>
           </div>
-          <span v-if="done && reveal && !preview && q.type !== 'short'" class="badge-soft" :class="correctOf(q.id) ? 'ok' : 'bad'">
+          <span v-if="done && reveal && !preview && q.type !== 'short' && q.type !== 'speak'" class="badge-soft" :class="correctOf(q.id) ? 'ok' : 'bad'">
             {{ correctOf(q.id) ? '正确' : '错误' }}
+          </span>
+          <span v-else-if="done && !preview && q.type === 'speak'" class="badge-soft" :class="speakingOf(q.id)?.graded ? (correctOf(q.id) ? 'ok' : 'bad') : ''">
+            {{ speakBadge(q.id) }}
           </span>
           <span v-else-if="done && !preview && q.type === 'short'" class="badge-soft">老师评分</span>
         </div>
@@ -296,13 +335,18 @@ async function submit() {
           </div>
           <input v-else-if="q.type === 'fill'" v-model="answers[q.id]" class="input" style="margin-top:10px"
             placeholder="填写答案" />
+          <SpeakingQuestion v-else-if="q.type === 'speak'" v-model="answers[q.id]" :practice-id="practice.id"
+            :question="q" :asr="asr" @busy="scoringMap[q.id] = $event" />
           <textarea v-else v-model="answers[q.id]" class="textarea" style="margin-top:10px"
             placeholder="写下你的答案…"></textarea>
         </template>
 
         <!-- 结果 / 预览 -->
         <template v-else>
-          <div v-if="q.type === 'choice'" class="q-options">
+          <SpeakingQuestion v-if="q.type === 'speak'" :practice-id="practice.id" :question="q"
+            :model-value="myAnswer(q.id)" :speaking="speakingOf(q.id)" :asr="asr"
+            :mode="preview ? 'preview' : 'review'" />
+          <div v-else-if="q.type === 'choice'" class="q-options">
             <div v-for="(opt, i) in q.options" :key="i" class="opt-row" :class="preview ? (q.answer === letter(i) ? 'correct' : '') : optionClass(q, i)">
               <span class="opt-letter">{{ letter(i) }}</span>
               <span><FormulaText :text="opt" /></span>
@@ -311,7 +355,7 @@ async function submit() {
               </button>
             </div>
           </div>
-          <div v-if="!preview" class="q-answer-row">
+          <div v-if="!preview && q.type !== 'speak'" class="q-answer-row">
             <span class="muted small">我的答案：</span>
             <b :class="{ 'ans-empty': !myAnswer(q.id) }">
               <FormulaText :text="myAnswer(q.id) || '未作答'" />
@@ -336,7 +380,7 @@ async function submit() {
       </div>
 
       <!-- 作业附件提交 -->
-      <div v-if="!done && !preview && (practice.allow_photo || practice.allow_voice)" class="card" style="margin-top:18px">
+      <div v-if="!done && !preview && (practice.allow_photo || (practice.allow_voice && practice.kind !== 'speaking'))" class="card" style="margin-top:18px">
         <div class="panel-title" style="margin:0 0 6px"><Icon name="camera" :size="17" /> 拍照 / 语音交作业</div>
         <p class="muted small" style="margin:0 0 12px">纸笔作业拍照上传，英语朗读可以录语音；照片超过 3MB 会自动压缩。</p>
 
@@ -357,7 +401,7 @@ async function submit() {
           </div>
         </template>
 
-        <template v-if="practice.allow_voice">
+        <template v-if="practice.allow_voice && practice.kind !== 'speaking'">
           <div class="divider" style="margin:14px 0"></div>
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <b class="small"><Icon name="mic" :size="15" /> 语音作业</b>
@@ -378,11 +422,13 @@ async function submit() {
       <!-- 交卷 -->
       <div v-if="!done && !preview" class="card" style="position:sticky;bottom:14px;display:flex;justify-content:space-between;align-items:center;box-shadow:var(--shadow);margin-top:18px">
         <span class="muted small">
-          <template v-if="questions.length">交卷后客观题自动判分；含简答题或照片 / 语音时由老师批改后出总分</template>
+          <template v-if="questions.length">
+            交卷后客观题自动判分{{ hasSpeak ? '，口语跟读按识别结果计分' : '' }}；含简答题或照片 / 语音时由老师批改后出总分
+          </template>
           <template v-else>提交后老师会批改照片 / 语音并给评语</template>
         </span>
-        <button class="btn primary lg" :disabled="submitting || uploadingPhotos" @click="submit()">
-          <Icon name="check" :size="17" /> {{ submitting ? '提交中…' : '提交作业' }}
+        <button class="btn primary lg" :disabled="submitting || uploadingPhotos || scoringAny" @click="submit()">
+          <Icon name="check" :size="17" /> {{ scoringAny ? '口语评分中…' : submitting ? '提交中…' : '提交作业' }}
         </button>
       </div>
     </template>

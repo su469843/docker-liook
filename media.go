@@ -73,12 +73,8 @@ func (a *API) userFromCookie(r *http.Request) *User {
 	if err != nil {
 		return nil
 	}
-	uid, ok := parseSessionToken(a.cfg.Secret, c.Value)
+	u, ok := a.sessionUser(c.Value)
 	if !ok {
-		return nil
-	}
-	u, err := a.db.GetUser(uid)
-	if err != nil || u.Status != "active" {
 		return nil
 	}
 	return u

@@ -22,6 +22,7 @@ type User struct {
 	Role         string `json:"role"`   // admin | teacher | student
 	Status       string `json:"status"` // active | disabled
 	CreatedAt    string `json:"created_at"`
+	SessionEpoch int64  `json:"-"` // 会话吊销计数：登出/改密码递增，旧令牌随之失效
 }
 
 // Settings 站点设置（单行，id=1），管理员可在后台修改
@@ -138,7 +139,8 @@ CREATE TABLE IF NOT EXISTS users(
   display_name TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  session_epoch INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings(
   id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -240,6 +242,7 @@ CREATE TABLE IF NOT EXISTS group_reads(
 	db.Exec(`ALTER TABLE courses ADD COLUMN published INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE courses ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
 	db.Exec(`UPDATE courses SET updated_at = created_at WHERE updated_at = ''`)
+	db.Exec(`ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0`)
 
 	// 存储后端设置（老库补齐列）
 	for _, q := range []string{
@@ -261,6 +264,10 @@ CREATE TABLE IF NOT EXISTS group_reads(
 	s.migrateVideosToLessons()
 	// 作业/练习/打卡表（CREATE TABLE IF NOT EXISTS，老库自动补齐）
 	if err := s.ensurePracticeSchema(); err != nil {
+		return nil, err
+	}
+	// 趣味激励：积分流水 / 奖章 / 游戏结果
+	if err := s.ensureGamifySchema(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -324,10 +331,10 @@ func (s *Store) SaveSettings(st *Settings) error {
 
 // ---------------- 用户 ----------------
 
-const userCols = `id, username, password_hash, display_name, role, status, created_at`
+const userCols = `id, username, password_hash, display_name, role, status, created_at, session_epoch`
 
 // 带 JOIN 的查询用这个：users 与其它表都有 id/created_at，必须加前缀
-const userColsU = `u.id, u.username, u.password_hash, u.display_name, u.role, u.status, u.created_at`
+const userColsU = `u.id, u.username, u.password_hash, u.display_name, u.role, u.status, u.created_at, u.session_epoch`
 
 func (s *Store) CreateUser(u *User) (int64, error) {
 	res, err := s.db.Exec(`INSERT INTO users(username, password_hash, display_name, role, status, created_at)
@@ -340,7 +347,7 @@ func (s *Store) CreateUser(u *User) (int64, error) {
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.DisplayName, &u.Role, &u.Status, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.DisplayName, &u.Role, &u.Status, &u.CreatedAt, &u.SessionEpoch)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +391,14 @@ func (s *Store) SetUserStatus(id int64, status string) error {
 }
 
 func (s *Store) SetUserPassword(id int64, hash string) error {
-	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	// 改密码同时吊销全部旧会话
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?`, hash, id)
+	return err
+}
+
+// BumpSessionEpoch 吊销该用户全部已签发会话（登出时调用）
+func (s *Store) BumpSessionEpoch(id int64) error {
+	_, err := s.db.Exec(`UPDATE users SET session_epoch = session_epoch + 1 WHERE id = ?`, id)
 	return err
 }
 

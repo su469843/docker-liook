@@ -102,8 +102,8 @@ async function joinByCode() {
     <div id="market" class="section-head">
       <h2><Icon name="grid" :size="20" /> 课程市场</h2>
       <div class="chips">
-        <span class="chip" :class="{ active: category === '' }" @click="category = ''">全部</span>
-        <span v-for="c in categories" :key="c" class="chip" :class="{ active: category === c }" @click="category = c">{{ c }}</span>
+        <button type="button" class="chip" :class="{ active: category === '' }" @click="category = ''">全部</button>
+        <button type="button" v-for="c in categories" :key="c" class="chip" :class="{ active: category === c }" @click="category = c">{{ c }}</button>
       </div>
     </div>
 

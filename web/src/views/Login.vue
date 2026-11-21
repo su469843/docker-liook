@@ -83,27 +83,27 @@ async function submit() {
         </div>
 
         <div class="field">
-          <label>用户名</label>
-          <input v-model="username" class="input" autocomplete="username" placeholder="3-32 位字母数字下划线" autofocus />
+          <label for="login-username">用户名</label>
+          <input id="login-username" v-model="username" class="input" autocomplete="username" placeholder="3-32 位字母数字下划线" autofocus />
         </div>
 
         <div v-if="mode === 'register'" class="field">
-          <label>昵称（选填）</label>
-          <input v-model="displayName" class="input" placeholder="显示给老师和同学的名字" />
+          <label for="login-displayname">昵称（选填）</label>
+          <input id="login-displayname" v-model="displayName" class="input" placeholder="显示给老师和同学的名字" />
         </div>
 
         <div class="field">
-          <label>密码</label>
-          <input v-model="password" class="input" type="password"
+          <label for="login-password">密码</label>
+          <input id="login-password" v-model="password" class="input" type="password"
             :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" placeholder="至少 6 位" />
         </div>
 
         <div v-if="mode === 'register' && needInvite" class="field">
-          <label>机构邀请码 <span class="muted small">（必填，向管理员索取）</span></label>
-          <input v-model="inviteCode" class="input" placeholder="例如 ABCDEFGH" style="text-transform:uppercase" />
+          <label for="login-invite">机构邀请码 <span class="muted small">（必填，向管理员索取）</span></label>
+          <input id="login-invite" v-model="inviteCode" class="input" placeholder="例如 ABCDEFGH" style="text-transform:uppercase" />
         </div>
 
-        <p v-if="err" class="alert error" style="margin:0 0 14px">{{ err }}</p>
+        <p v-if="err" class="alert error" role="alert" style="margin:0 0 14px">{{ err }}</p>
 
         <button class="btn primary block lg" type="submit" :disabled="loading">
           {{ loading ? '请稍候…' : (mode === 'login' ? '登 录' : '注 册') }}

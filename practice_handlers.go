@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var practiceKinds = map[string]bool{"homework": true, "quiz": true, "word": true, "sentence": true, "redo": true}
+var practiceKinds = map[string]bool{"homework": true, "quiz": true, "word": true, "sentence": true, "redo": true, "speaking": true}
 var practiceSubjects = map[string]bool{"english": true, "math": true, "chinese": true, "other": true}
 var checkinKinds = map[string]bool{"word": true, "sentence": true, "reading": true}
 
@@ -146,6 +146,11 @@ func applyPracticeReq(p *Practice, req *practiceReq) string {
 	} else if p.ID == 0 {
 		p.AllowVoice = true // 新作业默认允许语音提交
 	}
+	// 口语跟读练习必须能上传录音：通用「允许语音提交」开关只控制作业底部的
+	// 语音附件，不能把口语题本身卡死。
+	if p.Kind == "speaking" {
+		p.AllowVoice = true
+	}
 	return ""
 }
 
@@ -158,13 +163,19 @@ func buildPracticeQuestions(reqs []questionReq) ([]PracticeQuestion, string) {
 		no := i + 1
 		typ := strings.ToLower(strings.TrimSpace(rq.Type))
 		switch typ {
-		case "choice", "fill", "judge", "short":
+		case "choice", "fill", "judge", "short", "speak":
 		default:
 			return nil, fmt.Sprintf("第 %d 题类型无效", no)
+		}
+		if typ == "speak" && len([]rune(strings.TrimSpace(rq.Stem))) > speakMaxTargetChars {
+			return nil, fmt.Sprintf("第 %d 题跟读文本最长 %d 个字符，请拆成多题", no, speakMaxTargetChars)
 		}
 		stem := trimText(rq.Stem, 4000)
 		if stem == "" {
 			return nil, fmt.Sprintf("第 %d 题题干不能为空", no)
+		}
+		if typ == "speak" && !speakHasEnglish(stem) {
+			return nil, fmt.Sprintf("第 %d 题跟读文本需要包含英文句子", no)
 		}
 		score := rq.Score
 		if score <= 0 {
@@ -202,6 +213,9 @@ func buildPracticeQuestions(reqs []questionReq) ([]PracticeQuestion, string) {
 			if answer == "" {
 				return nil, fmt.Sprintf("第 %d 题需要设置参考答案（多个答案用 | 分隔）", no)
 			}
+		case "speak":
+			// 口语跟读没有「标准答案」：要读的英文句子就是题干，评分时作为识别提示词
+			answer = ""
 		}
 		out = append(out, PracticeQuestion{
 			Type: typ, Stem: stem, Options: options, Answer: answer,
@@ -533,6 +547,8 @@ func (a *API) handleSubmitPractice(w http.ResponseWriter, r *http.Request, u *Us
 	graded := len(questions) > 0
 	var total, score float64
 	results := make([]QuestionAnswer, 0, len(questions))
+	// 口语题在交卷时补评：整份练习共用一个预算，超时就不卡住交卷
+	speakDeadline := time.Now().Add(speakSubmitBudget)
 	for i := range questions {
 		q := &questions[i]
 		total += q.Score
@@ -541,6 +557,24 @@ func (a *API) handleSubmitPractice(w http.ResponseWriter, r *http.Request, u *Us
 			graded = false
 			qa.Correct = false
 			qa.Score = 0
+		} else if q.Type == "speak" {
+			// 跟读题的作答是一段录音的 key：能评分就直接计入总分，否则退回老师批改
+			key := strings.TrimSpace(qa.Answer)
+			if key != "" {
+				if _, bad := a.validSpeakingFileKey(r.Context(), key, id, u.ID); bad != "" {
+					writeErr(w, 400, bad)
+					return
+				}
+			}
+			sc := a.settleSpeaking(r.Context(), id, u.ID, q.ID, q.Stem, key, speakDeadline)
+			qa.Speaking = sc
+			if sc.Graded {
+				qa.Score = round1(q.Score * sc.Overall / 100)
+				qa.Correct = sc.Recognized && sc.Overall >= speakPassScore
+				score += qa.Score
+			} else {
+				graded = false
+			}
 		} else if AnswerCorrect(q, qa.Answer) {
 			qa.Correct = true
 			qa.Score = q.Score
@@ -568,6 +602,12 @@ func (a *API) handleSubmitPractice(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	}
 	saved.StudentName = u.DisplayName
+	if u.Role == "student" {
+		a.awardAndNotify(u.ID, 10, "practice_submit", p.Title, id)
+		if graded && total > 0 && score >= total {
+			a.awardAndNotify(u.ID, 10, "practice_perfect", p.Title, id)
+		}
+	}
 	writeJSON(w, http.StatusCreated, saved)
 }
 
@@ -690,6 +730,12 @@ func (a *API) handleGradePracticeSubmission(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 500, "批改失败: "+err.Error())
 		return
 	}
+	// 老师批改出满分：补发满分奖励（awardPoints 按练习去重，自动判分已发过则跳过）
+	if total > 0 && score >= total {
+		if stu, e := a.db.GetUser(sub.StudentID); e == nil && stu.Role == "student" {
+			a.awardAndNotify(sub.StudentID, 10, "practice_perfect", p.Title, id)
+		}
+	}
 	saved, err := a.db.GetSubmissionByID(sid)
 	if err != nil {
 		writeErr(w, 500, "提交回查失败")
@@ -769,6 +815,9 @@ func (a *API) handleCreateCheckin(w http.ResponseWriter, r *http.Request, u *Use
 	if err := a.db.UpsertCheckin(c); err != nil {
 		writeErr(w, 500, "打卡失败: "+err.Error())
 		return
+	}
+	if u.Role == "student" {
+		a.awardAndNotify(u.ID, 3, "checkin", "", 0)
 	}
 	sum, err := a.db.CheckinSummary(u.ID, c.Day[:7])
 	if err != nil {

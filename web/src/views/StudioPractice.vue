@@ -2,17 +2,20 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
+import { store } from '../store'
 import {
   fmtDate, fmtDur, toLocalInput, monthNow, practiceKindIcon, practiceKindLabel, subjectLabel,
   PRACTICE_KINDS, PRACTICE_SUBJECTS, QUESTION_TYPES
 } from '../format'
 import { practiceFileUrl } from '../files'
+import { hasEnglish, speak } from '../tts'
 import { toastOk, toastErr, confirmDialog } from '../ui'
 import Modal from '../components/Modal.vue'
 import Icon from '../components/Icon.vue'
 import FormulaText from '../components/FormulaText.vue'
 import AttachmentList from '../components/AttachmentList.vue'
 import AnnotationEditor from '../components/AnnotationEditor.vue'
+import SpeakingQuestion from '../components/SpeakingQuestion.vue'
 import VoiceFeedback from '../components/VoiceFeedback.vue'
 
 const route = useRoute()
@@ -23,6 +26,16 @@ const loading = ref(true)
 const err = ref('')
 const practices = ref([])
 const tab = ref('practices')
+// 口语评分引擎状态：出题时提示录音上限，批改时决定评分明细怎么解读
+const asr = ref(null)
+
+async function loadAsrStatus() {
+  try {
+    asr.value = await api('/api/speaking/status')
+  } catch {
+    asr.value = null // 老版本服务没有这个接口，按「未开启自动评分」处理
+  }
+}
 
 function fmtScore(n) {
   const v = Number(n || 0)
@@ -44,6 +57,7 @@ async function load() {
       return
     }
     await loadPractices()
+    loadAsrStatus()
   } catch (e) {
     err.value = e.message
   }
@@ -158,6 +172,10 @@ function changeType(q, type) {
   } else if (type === 'judge') {
     q.options = []
     if (q.answer !== 'true' && q.answer !== 'false') q.answer = ''
+  } else if (type === 'speak') {
+    // 口语跟读没有标准答案：要读的英文句子写在题干里，评分时作为识别提示词
+    q.options = []
+    q.answer = ''
   } else {
     q.options = []
     if (q.answer === 'true' || q.answer === 'false') q.answer = ''
@@ -205,6 +223,18 @@ async function save() {
     if (q.type === 'fill' && !String(q.answer || '').trim()) {
       toastErr(`第 ${no} 题还没有填写参考答案`)
       return
+    }
+    // 口语题与后端 buildPracticeQuestions 同规则：必须含英文、不超过 500 字符
+    if (q.type === 'speak') {
+      const txt = String(q.stem || '').trim()
+      if (!/[A-Za-z]/.test(txt)) {
+        toastErr(`第 ${no} 题的跟读文本要包含英文句子`)
+        return
+      }
+      if ([...txt].length > 500) {
+        toastErr(`第 ${no} 题跟读文本最长 500 个字符，请拆成几道题`)
+        return
+      }
     }
   }
   const payload = {
@@ -321,6 +351,73 @@ function importBankSet(set) {
   toastOk(`已导入「${set.name}」${list.length} 道题`)
 }
 
+// ---------------- 试卷 OCR 解析 ----------------
+const ocrOpen = ref(false)
+const ocrFiles = ref([])
+const ocrParsing = ref(false)
+const ocrDraft = ref(null)
+const ocrIncluded = computed(() => (ocrDraft.value || []).filter((q) => q.include).length)
+
+function ocrPick(ev) {
+  const files = [...(ev.target.files || [])]
+  ev.target.value = ''
+  if (!files.length) return
+  const pdf = files.find((f) => /\.pdf$/i.test(f.name))
+  const okMimes = ['image/png', 'image/jpeg', 'image/webp']
+  ocrFiles.value = pdf ? [pdf] : files.filter((f) => okMimes.includes(f.type)).slice(0, 6)
+  if (!ocrFiles.value.length) toastErr('仅支持 JPG / PNG / WebP 照片或 PDF')
+}
+
+async function ocrParse() {
+  if (!ocrFiles.value.length || ocrParsing.value) return
+  ocrParsing.value = true
+  try {
+    const fd = new FormData()
+    const pdf = ocrFiles.value.find((f) => /\.pdf$/i.test(f.name))
+    if (pdf) fd.append('pdf', pdf)
+    else ocrFiles.value.forEach((f) => fd.append('images', f))
+    const res = await api('/api/paper/parse', { method: 'POST', body: fd })
+    ocrDraft.value = (res.questions || []).map((q) => ({
+      ...q, include: true, subject: q.subject || '', analysis: q.analysis || '',
+      options: q.type === 'choice' ? [...(q.options || []), '', '', '', ''].slice(0, 4) : []
+    }))
+  } catch (e) {
+    toastErr(e)
+  }
+  ocrParsing.value = false
+}
+
+function ocrTypeChange(q) {
+  if (q.type === 'choice') q.options = [...(q.options || []), '', '', '', ''].slice(0, 4)
+}
+
+// ocrImport 把勾选的草稿并入当前出题表单（空表单直接替换），老师检查后保存
+function ocrImport() {
+  const picked = (ocrDraft.value || []).filter((q) => q.include)
+  const list = picked.map((q) => ({
+    type: q.type, stem: q.stem,
+    options: q.type === 'choice' ? q.options.filter((o) => o.trim()) : [],
+    answer: q.answer, score: Number(q.score) || 2, analysis: q.analysis || ''
+  }))
+  if (!list.length) { toastErr('请至少勾选一道题'); return }
+  const hasContent = form.value.questions.some((q) => String(q.stem || '').trim())
+  if (hasContent) form.value.questions.push(...list)
+  else form.value.questions = list
+  const subs = new Set(picked.map((q) => q.subject).filter(Boolean))
+  if (subs.size === 1) form.value.subject = [...subs][0]
+  ocrOpen.value = false
+  ocrDraft.value = null
+  ocrFiles.value = []
+  toastOk(`已并入 ${list.length} 道题，检查答案后保存`)
+}
+
+function ocrClose() {
+  if (ocrParsing.value) return
+  ocrOpen.value = false
+  ocrDraft.value = null
+  ocrFiles.value = []
+}
+
 // ---------------- 批改 ----------------
 
 const showGrade = ref(false)
@@ -369,6 +466,12 @@ function onVoiceSaved(r) {
 function answerOf(s, qid) {
   const hit = (s.answers || []).find((a) => a.question_id === qid)
   return hit ? hit.answer : ''
+}
+
+// 口语题存的是录音 key，识别与打分明细在 answers[].speaking 里
+function speakingOf(s, qid) {
+  const hit = (s.answers || []).find((a) => a.question_id === qid)
+  return hit?.speaking || null
 }
 
 // ---------------- 圈画批注 ----------------
@@ -602,6 +705,9 @@ function switchTab(name) {
         <div class="panel-title" style="margin:0"><Icon name="edit" :size="17" /> 题目（{{ form.questions.length }}）</div>
         <div class="row" style="gap:6px">
           <button class="btn small" @click="openBank"><Icon name="book" :size="13" /> 从题库导入</button>
+          <button class="btn small" :disabled="!store.config?.ai"
+            :title="store.config?.ai ? '拍照 / PDF 识别试卷题目' : '需要管理员配置 AI_URL 后可用'"
+            @click="ocrOpen = true"><Icon name="camera" :size="13" /> 试卷解析</button>
           <button v-for="t in QUESTION_TYPES" :key="t.id" class="btn small" @click="addQuestion(t.id)">
             <Icon name="plus" :size="13" /> {{ t.name }}
           </button>
@@ -658,6 +764,24 @@ function switchTab(name) {
             placeholder="参考答案，多个可接受答案用 | 分隔，例如 apple|apples" />
         </template>
 
+        <template v-else-if="q.type === 'speak'">
+          <div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--line-2)">
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="badge-soft"><Icon name="mic" :size="12" /> 学员跟读上面这句话并录音</span>
+              <button v-if="hasEnglish(q.stem)" class="btn small ghost" type="button" @click="speak(q.stem)">
+                <Icon name="volume" :size="13" /> 试听
+              </button>
+            </div>
+            <div v-if="String(q.stem || '').trim()" class="muted small" style="margin-top:8px">
+              跟读内容：{{ [...String(q.stem).trim()].length }} 字符
+            </div>
+            <p class="muted small" style="margin:8px 0 0">
+              口语题不填标准答案：题干里的英文句子就是评分依据。
+              录音最长 {{ asr?.max_seconds || 60 }} 秒，{{ asr?.enabled ? '服务端已开启自动评分，学员当场看分数和逐词反馈' : '服务端未开启自动评分，学员交卷后由你人工批改' }}。
+            </p>
+          </div>
+        </template>
+
         <template v-else>
           <textarea v-model="q.answer" class="textarea" style="min-height:56px;margin-top:8px"
             placeholder="参考答案（选填，老师批改时参考）"></textarea>
@@ -710,7 +834,10 @@ function switchTab(name) {
             <div class="q-stem" style="font-size:13.5px">
               {{ qi + 1 }}. <FormulaText :text="q.stem" /> <span class="muted small">（{{ q.score }} 分）</span>
             </div>
-            <div class="small" style="margin-top:4px">
+            <SpeakingQuestion v-if="q.type === 'speak'" :practice-id="gradePractice?.id || 0" :question="q"
+              :model-value="answerOf(gradeTarget, q.id)" :speaking="speakingOf(gradeTarget, q.id)" :asr="asr"
+              mode="review" />
+            <div v-else class="small" style="margin-top:4px">
               <span class="muted">学员答案：</span>
               <b :style="{ color: answerOf(gradeTarget, q.id) ? 'inherit' : 'var(--text-3)' }">
                 <FormulaText :text="answerOf(gradeTarget, q.id) || '未作答'" />
@@ -775,6 +902,79 @@ function switchTab(name) {
           </div>
         </div>
       </div>
+    </Modal>
+
+    <!-- 试卷 OCR 解析 -->
+    <Modal v-if="ocrOpen" title="试卷解析（OCR）" xl @close="ocrClose">
+      <template v-if="!ocrDraft">
+        <p class="muted small" style="margin-top:0">
+          上传试卷照片（JPG / PNG / WebP，最多 6 张）或带文本层的 PDF，AI 识别整理成题目草稿，
+          审核编辑后并入本练习。扫描版 PDF 没有文本层，请改为拍照上传。
+        </p>
+        <label class="ocr-drop">
+          <Icon name="camera" :size="26" />
+          <span>点击选择照片 / PDF</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp,.pdf" multiple style="display:none" @change="ocrPick" />
+        </label>
+        <div v-if="ocrFiles.length" class="ocr-files">
+          <span v-for="(f, i) in ocrFiles" :key="i" class="ocr-file">
+            <Icon name="doc" :size="14" /> {{ f.name }}
+            <button type="button" class="close-x" style="font-size:15px" @click="ocrFiles.splice(i, 1)">×</button>
+          </span>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:14px">
+          <button class="btn" :disabled="ocrParsing" @click="ocrClose">取消</button>
+          <button class="btn primary" :disabled="!ocrFiles.length || ocrParsing" @click="ocrParse">
+            {{ ocrParsing ? '识别中…（约 30-90 秒）' : '开始解析' }}
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <span class="muted small">共 {{ ocrDraft.length }} 题，可编辑修正后勾选并入练习</span>
+          <button class="btn ghost small" @click="ocrDraft = null; ocrFiles = []">重新上传</button>
+        </div>
+        <div class="ocr-list">
+          <div v-for="(q, qi) in ocrDraft" :key="qi" class="ocr-q" :class="{ off: !q.include }">
+            <div class="row" style="gap:10px">
+              <label class="row" style="gap:6px;cursor:pointer"><input v-model="q.include" type="checkbox" /> 并入</label>
+              <select v-model="q.type" class="select small" style="width:100px" @change="ocrTypeChange(q)">
+                <option v-for="t in QUESTION_TYPES" :key="t.id" :value="t.id">{{ t.name }}</option>
+              </select>
+              <select v-model="q.subject" class="select small" style="width:110px">
+                <option value="">未指定科目</option>
+                <option v-for="s in PRACTICE_SUBJECTS" :key="s.id" :value="s.id">{{ s.name }}</option>
+              </select>
+              <label class="row muted small" style="gap:4px">分值
+                <input v-model.number="q.score" type="number" min="1" class="input small" style="width:64px" />
+              </label>
+            </div>
+            <textarea v-model="q.stem" class="input" rows="2" style="margin-top:8px" placeholder="题干"></textarea>
+            <div v-if="q.type === 'choice'" class="form-grid" style="margin-top:8px">
+              <div v-for="(o, oi) in q.options" :key="oi" class="field" style="margin-bottom:8px">
+                <label>选项 {{ 'ABCD'[oi] }}</label>
+                <input v-model="q.options[oi]" class="input" />
+              </div>
+            </div>
+            <div class="form-grid" style="margin-top:8px">
+              <div class="field" style="margin-bottom:0">
+                <label>答案{{ q.type === 'judge' ? '（true / false）' : '' }}</label>
+                <input v-model="q.answer" class="input" />
+              </div>
+              <div class="field" style="margin-bottom:0">
+                <label>解析</label>
+                <input v-model="q.analysis" class="input" />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:14px">
+          <button class="btn" @click="ocrClose">取消</button>
+          <button class="btn primary" :disabled="!ocrIncluded" @click="ocrImport">
+            并入选中（{{ ocrIncluded }}）
+          </button>
+        </div>
+      </template>
     </Modal>
   </div>
 </template>

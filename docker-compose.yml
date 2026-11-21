@@ -77,6 +77,15 @@ services:
       TTS_KEY: ${TTS_KEY:-}
       TTS_VOICE: ${TTS_VOICE:-en-US-AriaNeural}
       TTS_SPEED: ${TTS_SPEED:-0.9}
+      # 英语口语跟读自动打分（可选）：留空即「未启用」，口语题自动交给老师人工批改。
+      # 官方 Alpine 镜像不内置 ASR；启用请叠加 docker-compose.speech.yml（在 Alpine 内构建 whisper）。
+      # 这里的环境变量主要给「自定义镜像 / 已把引擎放进 /data/asr」的部署使用。
+      WHISPER_CLI_PATH: ${WHISPER_CLI_PATH:-}
+      WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
+      WHISPER_THREADS: ${WHISPER_THREADS:-2}
+      WHISPER_TIMEOUT: ${WHISPER_TIMEOUT:-60}
+      SPEAKING_MAX_SECONDS: ${SPEAKING_MAX_SECONDS:-60}
+      SPEAKING_CONCURRENCY: ${SPEAKING_CONCURRENCY:-1}
     volumes:
       # 数据库 + 上传的视频/聊天图片都放这里，备份目录即可
       - ./data:/data

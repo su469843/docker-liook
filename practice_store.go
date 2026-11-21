@@ -60,11 +60,14 @@ type PracticeQuestion struct {
 }
 
 // QuestionAnswer 学员某题的作答与判分结果
+// Speaking 只在口语跟读题上有值：录音 key 存在 Answer 里，识别与评分明细挂在这里，
+// 老数据没有这个字段，解出来是 nil，不影响既有练习的显示。
 type QuestionAnswer struct {
-	QuestionID int64   `json:"question_id"`
-	Answer     string  `json:"answer"`
-	Score      float64 `json:"score"`
-	Correct    bool    `json:"correct"`
+	QuestionID int64          `json:"question_id"`
+	Answer     string         `json:"answer"`
+	Score      float64        `json:"score"`
+	Correct    bool           `json:"correct"`
+	Speaking   *SpeakingScore `json:"speaking,omitempty"`
 }
 
 // PracticeSubmission 一次提交
@@ -203,7 +206,10 @@ CREATE INDEX IF NOT EXISTS idx_checkins_user_day ON checkins(user_id, day);
 	} {
 		_, _ = s.db.Exec(ddl)
 	}
-	return s.ensurePracticeMediaSchema()
+	if err := s.ensurePracticeMediaSchema(); err != nil {
+		return err
+	}
+	return s.ensureSpeakingSchema()
 }
 
 func boolInt(b bool) int {
@@ -362,6 +368,9 @@ func (s *Store) DeletePractice(id int64) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM practice_submissions WHERE practice_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM speaking_scores WHERE practice_id = ?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM practices WHERE id = ?`, id); err != nil {
@@ -883,8 +892,8 @@ func (s *Store) WrongBook(studentID int64) ([]WrongBookGroup, error) {
 			Subject: r.subject, SubmittedAt: r.submittedAt, Graded: r.graded == 1, Questions: []WrongBookItem{}}
 		for _, q := range qs {
 			a, ok := byID[q.ID]
-			if !ok || a.Correct || q.Type == "short" {
-				continue // 只收判为错误的客观题（简答题由老师批改，不算对错）
+			if !ok || a.Correct || q.Type == "short" || q.Type == "speak" {
+				continue // 只收判为错误的客观题（简答题由老师批改，口语题按次评分，都不进错题本）
 			}
 			group.Questions = append(group.Questions, WrongBookItem{
 				QuestionID: q.ID, Type: q.Type, Stem: q.Stem, Options: q.Options,

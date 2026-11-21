@@ -149,7 +149,19 @@ func dialWS(t *testing.T, c *http.Client) *websocket.Conn {
 	return ws
 }
 
+// readMsg 读下一条业务消息；gamify（积分/奖章）是异步通知流，与聊天断言无关，跳过
 func readMsg(t *testing.T, ws *websocket.Conn, timeout time.Duration) serverMsg {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		m := readMsgOnce(t, ws, time.Until(deadline))
+		if m.Type != "gamify" {
+			return m
+		}
+	}
+}
+
+func readMsgOnce(t *testing.T, ws *websocket.Conn, timeout time.Duration) serverMsg {
 	t.Helper()
 	type res struct {
 		m   serverMsg
@@ -215,7 +227,7 @@ func (r *wsReader) next(t *testing.T, timeout time.Duration) serverMsg {
 			if !ok {
 				t.Fatal("连接已断开，读不到消息")
 			}
-			if m.Type == "presence" {
+			if m.Type == "presence" || m.Type == "gamify" {
 				continue
 			}
 			return m
@@ -235,7 +247,7 @@ func (r *wsReader) none(t *testing.T, timeout time.Duration) {
 			if !ok {
 				return
 			}
-			if m.Type == "presence" {
+			if m.Type == "presence" || m.Type == "gamify" {
 				continue
 			}
 			t.Fatalf("不应收到消息，却收到 %s（%+v）", m.Type, m)
