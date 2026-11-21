@@ -35,3 +35,11 @@ vocab/
 
 # 本地代码审查工具的会话状态
 .mimosa/
+
+# 本地 UI 测试工具的会话状态
+.uitest/
+
+# 发布元数据与帖子草稿（永不提交，见 AGENTS.md / 文件头说明）
+.release-notes.md
+.release.json
+.post-draft.md
