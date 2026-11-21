@@ -13,7 +13,8 @@ const courses = ref([])
 const settings = ref({
   site_name: '课程中心', register_mode: 'open', org_invite_code: '',
   storage_type: '', s3_endpoint: '', s3_bucket: '', s3_access_key: '', s3_secret_key: '', s3_use_ssl: false,
-  webdav_url: '', webdav_username: '', webdav_password: ''
+  webdav_url: '', webdav_username: '', webdav_password: '',
+  ai_url: '', ai_key: '', ai_model: '', ai_vision_model: '', ai_allow_local: false, ai_has_key: false
 })
 const loading = ref(true)
 
@@ -34,7 +35,7 @@ async function loadAll() {
     ])
     users.value = us
     courses.value = cs
-    settings.value = st
+    settings.value = { ...st, ai_key: '' } // Key 不回传，输入框置空（留空=不修改）
   } catch (e) {
     toastErr(e)
   }
@@ -133,6 +134,47 @@ function copyOrgCode() {
   if (!settings.value.org_invite_code) return
   navigator.clipboard?.writeText(settings.value.org_invite_code)
   toastOk('机构邀请码已复制')
+}
+
+// ---------------- AI 试卷识别 ----------------
+const savingAI = ref(false)
+
+function aiPayload() {
+  const s = settings.value
+  return {
+    ai_url: s.ai_url || '',
+    ai_model: s.ai_model || '',
+    ai_vision_model: s.ai_vision_model || '',
+    ai_allow_local: !!s.ai_allow_local,
+    ai_key: s.ai_key || ''
+  }
+}
+
+async function saveAI() {
+  savingAI.value = true
+  try {
+    settings.value = await api('/api/settings', { method: 'PUT', json: aiPayload() })
+    settings.value.ai_key = ''
+    toastOk('AI 设置已保存，Key 已加密入库')
+    await loadAll()
+  } catch (e) {
+    toastErr(e)
+  } finally {
+    savingAI.value = false
+  }
+}
+
+async function clearAIKey() {
+  const ok = await confirmDialog('清除已保存的 AI Key？清除后试卷识别退回服务器环境变量配置（都没有则停用）。')
+  if (!ok) return
+  try {
+    settings.value = await api('/api/settings', { method: 'PUT', json: { ai_key_clear: true } })
+    settings.value.ai_key = ''
+    toastOk('已清除 AI Key')
+    await loadAll()
+  } catch (e) {
+    toastErr(e)
+  }
 }
 
 // ---------------- 存储设置 ----------------
@@ -379,6 +421,40 @@ async function assignTeacher(c, ev) {
           <button class="btn primary" :disabled="savingStorage" @click="saveStorage">
             {{ savingStorage ? '保存中…' : '保存存储设置' }}
           </button>
+        </div>
+      </div>
+
+      <div class="card" style="max-width:860px">
+        <div class="panel-title">AI 试卷识别</div>
+        <p class="muted small" style="margin:0 0 14px">
+          试卷拍照 / PDF 识别题目用这份 OpenAI 兼容配置。这里填的 Key 用启动时随机生成的密钥 AES-GCM
+          加密后存库（明文不落盘，进程退出时内存密钥清零），逐字段优先于服务器环境变量 AI_URL / AI_KEY。
+        </p>
+        <div class="field" style="max-width:640px">
+          <label>AI 服务地址（OpenAI 兼容 chat completions 端点）</label>
+          <input v-model="settings.ai_url" class="input" placeholder="例如 https://api.openai.com/v1/chat/completions" />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>API Key</label>
+            <input v-model="settings.ai_key" class="input" type="password" autocomplete="new-password"
+              :placeholder="settings.ai_has_key ? '已保存（留空不修改）' : 'sk-…'" />
+          </div>
+          <div class="field">
+            <label>模型名</label>
+            <input v-model="settings.ai_model" class="input" placeholder="留空用默认 gpt-4o-mini" />
+          </div>
+          <div class="field">
+            <label>视觉模型名（试卷识别用）</label>
+            <input v-model="settings.ai_vision_model" class="input" placeholder="留空用上面的模型名" />
+          </div>
+        </div>
+        <label class="row" style="gap:6px;cursor:pointer;margin-bottom:12px">
+          <input v-model="settings.ai_allow_local" type="checkbox" /> 允许本地/内网地址（自托管 Ollama / vLLM）
+        </label>
+        <div class="row mt">
+          <button v-if="settings.ai_has_key" class="btn" @click="clearAIKey">清除已存 Key</button>
+          <button class="btn primary" :disabled="savingAI" @click="saveAI">保存 AI 设置</button>
         </div>
       </div>
     </template>

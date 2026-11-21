@@ -706,7 +706,7 @@ function switchTab(name) {
         <div class="row" style="gap:6px">
           <button class="btn small" @click="openBank"><Icon name="book" :size="13" /> 从题库导入</button>
           <button class="btn small" :disabled="!store.config?.ai"
-            :title="store.config?.ai ? '拍照 / PDF 识别试卷题目' : '需要管理员配置 AI_URL 后可用'"
+            :title="store.config?.ai ? '拍照 / PDF 识别试卷题目' : '需要管理员在后台配置 AI 后可用'"
             @click="ocrOpen = true"><Icon name="camera" :size="13" /> 试卷解析</button>
           <button v-for="t in QUESTION_TYPES" :key="t.id" class="btn small" @click="addQuestion(t.id)">
             <Icon name="plus" :size="13" /> {{ t.name }}
